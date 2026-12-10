@@ -1,6 +1,8 @@
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { FileIntegrationKind } from '@prisma/client';
+import { nextStockControlRun, STOCK_CONTROL_TIMEZONE } from './stock-schedule.util';
 import {
   DAILY_STATUS_ACTIVATION_TIME,
   DAILY_STATUS_ACTIVATION_TIMEZONE,
@@ -15,6 +17,11 @@ export class FileIntegrationScheduler implements OnModuleInit {
   constructor(private readonly prisma: PrismaService, private readonly service: FileIntegrationsService) {}
 
   async onModuleInit() {
+    // A temporary HTTP standby must not reset work owned by the primary.
+    if (process.env.FILE_INTEGRATIONS_RECOVERY_ENABLED === 'false') {
+      this.logger.log('File integration startup recovery disabled for this instance');
+      return;
+    }
     const interrupted = await this.prisma.fileIntegrationExecution.findMany({
       where: { status: { in: ['pending', 'running'] }, cancelRequested: false },
       select: { id: true, ruleId: true },
@@ -65,7 +72,9 @@ export class FileIntegrationScheduler implements OnModuleInit {
       orderBy: { nextRunAt: 'asc' },
     });
     for (const rule of rules) {
-      const nextRunAt = rule.dailyTime
+      const nextRunAt = rule.kind === FileIntegrationKind.stock_transform
+        ? nextStockControlRun(rule.stockRunTimes, rule.timezone || STOCK_CONTROL_TIMEZONE, rule.intervalMinutes, now)
+        : rule.dailyTime
         ? nextDailyFileIntegrationRun(
             rule.dailyTime ?? DAILY_STATUS_ACTIVATION_TIME,
             rule.timezone || DAILY_STATUS_ACTIVATION_TIMEZONE,
@@ -76,6 +85,10 @@ export class FileIntegrationScheduler implements OnModuleInit {
         where: { id: rule.id, active: true, nextRunAt: { lte: now } }, data: { nextRunAt },
       });
       if (!claimed.count) continue;
+      if (rule.kind === FileIntegrationKind.stock_transform) {
+        await this.service.queueStockRule(rule.id, 'scheduled');
+        continue;
+      }
       const existing = await this.prisma.fileIntegrationExecution.findFirst({
         where: { ruleId: rule.id, status: { in: ['pending', 'running'] } },
       });

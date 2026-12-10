@@ -18,6 +18,17 @@ export function sorianaShopIdFromFileName(fileName: string): string | null {
   return match ? match[1].replace(/^0+(?=\d)/, '') : null;
 }
 
+export function sorianaStockFilesForToday<T extends { name: string; modifyTime: number }>(
+  files: T[], now: Date, timezone: string, targetShopIds: ReadonlySet<string>,
+): T[] {
+  const today = localDateKey(now, timezone).replace(/-/g, '');
+  return filesModifiedToday(files, now, timezone).filter(file => {
+    const match = /^preciosdidi_suc_(\d+)_(\d{8})_\d+\.csv$/i.exec(file.name);
+    if (!match || match[2] !== today) return false;
+    return targetShopIds.has(match[1].replace(/^0+(?=\d)/, ''));
+  });
+}
+
 export function cityClubFileMatches(fileName: string, cityClubShopIds: Set<string>) {
   const shopId = sorianaShopIdFromFileName(fileName);
   return shopId ? cityClubShopIds.has(shopId) : looksLikeCityClub(fileName, []);
@@ -51,7 +62,40 @@ export function normalizeUpc(value: string) {
   return /^\d+[.]0+$/.test(trimmed) ? trimmed.replace(/[.]0+$/, '') : trimmed;
 }
 
+export function normalizeAppShopId(value: string) {
+  const trimmed = value.trim().replace(/^['"]|['"]$/g, '').trim();
+  return /^\d+[.]0+$/.test(trimmed) ? trimmed.replace(/[.]0+$/, '') : trimmed;
+}
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function appShopIdFromFileName(
+  fileName: string,
+  allowedAppShopIds: string[] | ReadonlySet<string>,
+): string | null {
+  const values = (Array.isArray(allowedAppShopIds) ? allowedAppShopIds : [...allowedAppShopIds])
+    .map(normalizeAppShopId)
+    .filter(Boolean)
+    .sort((left, right) => right.length - left.length);
+  for (const appShopId of values) {
+    const matcher = new RegExp(`(^|[^a-z0-9])${escapeRegExp(appShopId)}(?=$|[^a-z0-9])`, 'i');
+    if (matcher.test(fileName)) return appShopId;
+  }
+  return null;
+}
+
+export function fileMatchesAppShopIds(
+  fileName: string,
+  allowedAppShopIds: string[] | ReadonlySet<string>,
+) {
+  const size = Array.isArray(allowedAppShopIds) ? allowedAppShopIds.length : allowedAppShopIds.size;
+  return size === 0 || appShopIdFromFileName(fileName, allowedAppShopIds) !== null;
+}
+
 export const SFTP_FILTER_MAX_CODES = 100_000;
+
 export const SFTP_FILTER_MODES = ['amount', 'code', 'amount_and_code'] as const;
 export type SftpFilterMode = typeof SFTP_FILTER_MODES[number];
 

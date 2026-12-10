@@ -59,6 +59,8 @@ export class TasksController {
     @Query('country', new ParseEnumPipe(Country, { optional: true })) country?: Country,
     @Query('taskTypeId', new ParseUUIDPipe({ optional: true })) taskTypeId?: string,
     @Query('priority', new ParseEnumPipe(TaskPriority, { optional: true })) priority?: TaskPriority,
+    @Query('assignedToId', new ParseUUIDPipe({ optional: true })) assignedToId?: string,
+    @Query('createdById', new ParseUUIDPipe({ optional: true })) createdById?: string,
   ) {
     return this.tasksService.findAll(u.roles, u.id, u.sectionId, {
       page,
@@ -70,6 +72,8 @@ export class TasksController {
       country,
       taskTypeId,
       priority,
+      assignedToId,
+      createdById,
     });
   }
 

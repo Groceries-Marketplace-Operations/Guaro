@@ -154,6 +154,7 @@ export default function OrderWebhookLogsPanel({ applications, applicationsLoadin
   const statusLabel = (status: DidiOrderWebhookEventStatus) => {
     const suffix = {
       accepted: 'Accepted',
+      acceptance_skipped: 'AcceptanceSkipped',
       deduplicated: 'Deduplicated',
       rejected: 'Rejected',
       failed: 'Failed',
@@ -241,6 +242,7 @@ export default function OrderWebhookLogsPanel({ applications, applicationsLoadin
   const summary = eventsQuery.data?.summary ?? {
     total: 0,
     accepted: 0,
+    acceptance_skipped: 0,
     deduplicated: 0,
     rejected: 0,
     failed: 0,
@@ -283,6 +285,9 @@ export default function OrderWebhookLogsPanel({ applications, applicationsLoadin
         </button>
         <button type="button" className={filters.status === 'accepted' ? 'is-active is-success' : 'is-success'} onClick={() => selectSummary('accepted')}>
           <span>{t('pages.applications.orderWebhookLogsAccepted')}</span><strong>{summary.accepted}</strong>
+        </button>
+        <button type="button" title={t('pages.applications.orderWebhookLogsStatusAcceptanceSkipped')} className={filters.status === 'acceptance_skipped' ? 'is-active is-neutral' : 'is-neutral'} onClick={() => selectSummary('acceptance_skipped')}>
+          <span>{t('pages.applications.orderWebhookLogsStatusAcceptanceSkipped')}</span><strong>{summary.acceptance_skipped ?? 0}</strong>
         </button>
         <button type="button" className={filters.status === 'deduplicated' ? 'is-active is-neutral' : 'is-neutral'} onClick={() => selectSummary('deduplicated')}>
           <span>{t('pages.applications.orderWebhookLogsDeduplicated')}</span><strong>{summary.deduplicated}</strong>
@@ -344,6 +349,7 @@ export default function OrderWebhookLogsPanel({ applications, applicationsLoadin
           >
             <option value="">{t('pages.applications.orderWebhookLogsAllStatuses')}</option>
             <option value="accepted">{t('pages.applications.orderWebhookLogsStatusAccepted')}</option>
+            <option value="acceptance_skipped">{t('pages.applications.orderWebhookLogsStatusAcceptanceSkipped')}</option>
             <option value="deduplicated">{t('pages.applications.orderWebhookLogsStatusDeduplicated')}</option>
             <option value="rejected">{t('pages.applications.orderWebhookLogsStatusRejected')}</option>
             <option value="failed">{t('pages.applications.orderWebhookLogsStatusFailed')}</option>
@@ -555,6 +561,7 @@ export default function OrderWebhookLogsPanel({ applications, applicationsLoadin
                 <td>{event.attempts ?? '—'}</td>
                 <td className="order-webhook-result">
                   {event.status === 'accepted' && <span className="is-success">HTTP {event.remoteHttpStatus ?? '—'} · errno {event.remoteErrno ?? '—'}</span>}
+                  {event.status === 'acceptance_skipped' && <span>{t('pages.applications.orderWebhookLogsStatusAcceptanceSkipped')}</span>}
                   {event.status === 'deduplicated' && <span>{t('pages.applications.orderWebhookLogsDuplicateResult')}</span>}
                   {event.status === 'rejected' && <span className="is-warning">HTTP {event.localHttpStatus ?? '—'} · {event.errorMessage || t('pages.applications.orderWebhookLogsRejectedResult')}</span>}
                   {event.status === 'failed' && <span className="is-danger">{event.errorMessage || event.remoteErrmsg || t('pages.applications.orderWebhookLogsUnknownError')}</span>}

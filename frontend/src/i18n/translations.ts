@@ -3,6 +3,18 @@ import { enTaskTiming, esTaskTiming } from './taskTiming';
 
 export const translations: Record<'en' | 'es' | 'zh-CN', Record<string, string>> = {
   en: {
+    'pages.applications.orderWebhookLogsStatusAcceptanceSkipped': 'Acceptance disabled',
+    'pages.applications.orderWebhookAcceptanceTitle': 'Automatic acceptance',
+    'pages.applications.orderWebhookAcceptanceHint': 'When enabled, this system confirms orders with DiDi. Turn it off if another system handles acceptance; validation, logs, deduplication and forwarding remain available.',
+    'pages.applications.orderWebhookAcceptanceAutomatic': 'Automatic',
+    'pages.applications.orderWebhookAcceptanceExternal': 'Disabled',
+    'pages.applications.orderWebhookAcceptanceScope': 'Applies to newly received requests. In-flight requests keep their current mode. Previously skipped orders stay skipped on retries. Forwarding is configured separately below.',
+    'pages.applications.orderWebhookAcceptanceSaved': 'Acceptance settings saved.',
+    'nav.promoManager': 'Promotion Manager',
+    'pages.tasksList.assignedToFilter': 'Assigned person',
+    'pages.tasksList.assignedToAll': 'Search assigned person…',
+    'pages.tasksList.createdByFilter': 'Created by',
+    'pages.tasksList.createdByAll': 'Search creator…',
     ...enTaskTiming,
     // ── Common ──────────────────────────────────────────────────────────────
     'common.save': 'Save',
@@ -1213,6 +1225,18 @@ export const translations: Record<'en' | 'es' | 'zh-CN', Record<string, string>>
   },
 
   es: {
+    'pages.applications.orderWebhookLogsStatusAcceptanceSkipped': 'Aceptación desactivada',
+    'pages.applications.orderWebhookAcceptanceTitle': 'Aceptación automática',
+    'pages.applications.orderWebhookAcceptanceHint': 'Al activarla, este sistema confirma las órdenes con DiDi. Desactívala si otro sistema hará la aceptación; se conservan validación, logs, deduplicación y reenvío.',
+    'pages.applications.orderWebhookAcceptanceAutomatic': 'Automática',
+    'pages.applications.orderWebhookAcceptanceExternal': 'Desactivada',
+    'pages.applications.orderWebhookAcceptanceScope': 'Aplica a las solicitudes nuevas. Las que ya están en proceso conservan su modo. Las órdenes omitidas seguirán sin aceptación ante reintentos. El reenvío se configura por separado abajo.',
+    'pages.applications.orderWebhookAcceptanceSaved': 'Configuración de aceptación guardada.',
+    'nav.promoManager': 'Gestor de promociones',
+    'pages.tasksList.assignedToFilter': 'Persona asignada',
+    'pages.tasksList.assignedToAll': 'Buscar persona asignada…',
+    'pages.tasksList.createdByFilter': 'Creada por',
+    'pages.tasksList.createdByAll': 'Buscar creador…',
     ...esTaskTiming,
     // ── Common ──────────────────────────────────────────────────────────────
     'common.save': 'Guardar',

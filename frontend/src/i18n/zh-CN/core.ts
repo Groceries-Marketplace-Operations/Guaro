@@ -1,4 +1,5 @@
 export const zhCNCore: Record<string, string> = {
+  'nav.promoManager': '促销管理器',
   // Common
   'common.save': '保存',
   'common.cancel': '取消',

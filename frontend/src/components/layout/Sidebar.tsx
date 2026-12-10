@@ -92,7 +92,7 @@ export default function Sidebar() {
     'integrations.completion_rate',
     'integrations.forced_open', 'integrations.auto_stores_fetch', 'integrations.auto_menu_fetch',
     'integrations.auto_turn_off', 'integrations.emergencies', 'integrations.promotions_sftp',
-    'integrations.custom', 'integrations.promotion_api', 'integrations.sftp_api',
+    'integrations.custom', 'integrations.promotion_api', 'integrations.promotion_api.execute', 'integrations.sftp_api',
   ];
   const configPermissions = ['config.handlers', 'config.webhooks', 'config.invitations', 'config.users'];
   const canCreate = can('tasks.create') && !isDirector;
@@ -186,7 +186,7 @@ export default function Sidebar() {
         </div>
       )}
 
-      {(hasAnyPermission(account, integrationPermissions) || showStoreOnboarding) && (
+      {(hasAnyPermission(account, integrationPermissions) || showStoreOnboarding || canSftpProcessing) && (
         <div className="sidebar-section">
           <div className="sidebar-section-label">{t('nav.integrations')}</div>
           {can('integrations.forced_open') && <NavLink to="/integrations/auto-open" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
@@ -212,6 +212,15 @@ export default function Sidebar() {
           </NavLink>}
           {can('integrations.promotions_sftp') && <NavLink to="/integrations/complex-promotions-sftp" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
             <IconLayers /> {t('nav.promotionsSftp')}
+          </NavLink>}
+          {canSftpProcessing && <NavLink to="/integrations/stock-control" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
+            <IconGrid /> Control de stock
+          </NavLink>}
+          {canSftpProcessing && <NavLink to="/integrations/sftp-dictionary" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
+            <IconClipboard /> Diccionario SFTP
+          </NavLink>}
+          {(isSA || roles.includes('admin')) && can('integrations.promotion_api.execute') && <NavLink to="/integrations/promo-manager" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
+            <IconLayers /> {t('nav.promoManager')}
           </NavLink>}
           {can('integrations.sftp_api') && <NavLink to="/integrations/sftp-api" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
             <IconApp /> {t('nav.sftpApi')}

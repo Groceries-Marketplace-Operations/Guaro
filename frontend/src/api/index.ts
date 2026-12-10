@@ -152,6 +152,8 @@ export const applicationsApi = {
     client.post<import('../types').ApplicationOrderWebhook>(`/applications/${id}/order-webhook/rotate`),
   disableOrderWebhook: (id: string) =>
     client.delete<import('../types').ApplicationOrderWebhook>(`/applications/${id}/order-webhook`),
+  updateOrderWebhookSettings: (id: string, data: { autoAccept: boolean }) =>
+    client.patch<import('../types').ApplicationOrderWebhook>(`/applications/${id}/order-webhook`, data),
   updateOrderWebhookFinance: (id: string, data: {
     mode: import('../types').DidiOrderWebhookProfitMode | null;
     value?: string | null;
@@ -339,7 +341,31 @@ export const sftpApplicationsApi = {
 
 export const fileIntegrationsApi = {
   sftpOptions: () => client.get('/integrations/file-integrations/sftp-options'),
-  list: (kind: 'complex_promotion_reader' | 'price_filter' | 'store_file_splitter' | 'daily_status_activation') => client.get(`/integrations/file-integrations/rules/${kind}`),
+  dictionary: () => client.get('/integrations/file-integrations/sftp-dictionary'),
+  stockCapabilities: () => client.get('/integrations/file-integrations/stock-capabilities'),
+  stockShops: () => client.get('/integrations/file-integrations/stock-shops'),
+  stockItems: (page: number, search: string, status: string) => client.get('/integrations/file-integrations/stock-items', { params: { page, search, status } }),
+  stockItem: (id: string) => client.get(`/integrations/file-integrations/stock-items/${id}`),
+  checkStockItem: (data: object) => client.post('/integrations/file-integrations/stock-items/check', data),
+  createStockItem: (data: object) => client.post('/integrations/file-integrations/stock-items', data),
+  createStockItemsBulk: (data: object) => client.post('/integrations/file-integrations/stock-items/bulk', data),
+  updateStockItem: (id: string, data: object) => client.patch(`/integrations/file-integrations/stock-items/${id}`, data),
+  deleteStockItem: (id: string) => client.delete(`/integrations/file-integrations/stock-items/${id}`),
+  stockEngine: () => client.get('/integrations/file-integrations/stock-items/engine'),
+  setStockEngine: (settings: { enabled?: boolean; runTimes?: string[] }) =>
+    client.patch('/integrations/file-integrations/stock-items/engine', settings),
+  stockRules: (page: number, search: string, status: string) => client.get('/integrations/file-integrations/stock-rules', { params: { page, search, status } }),
+  stockRule: (id: string) => client.get(`/integrations/file-integrations/stock-rules/${id}`),
+  stockPreview: (file: File, stockTargets: Array<{ appShopId: string; upc: string; overrides?: Array<{
+    operator: 'eq' | 'gt' | 'gte' | 'lte' | 'any'; value: number; setTo: number;
+    action?: 'set' | 'subtract' | 'reduce_percent' }> }>) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('stockRules', '[]');
+    form.append('stockTargets', JSON.stringify(stockTargets));
+    return client.post('/integrations/file-integrations/stock-preview', form);
+  },
+  list: (kind: 'complex_promotion_reader' | 'price_filter' | 'store_file_splitter' | 'daily_status_activation' | 'stock_transform') => client.get(`/integrations/file-integrations/rules/${kind}`),
   create: (data: object) => client.post('/integrations/file-integrations/rules', data),
   update: (id: string, data: object) => client.patch(`/integrations/file-integrations/rules/${id}`, data),
   delete: (id: string) => client.delete(`/integrations/file-integrations/rules/${id}`),
@@ -379,6 +405,11 @@ export const offerMenuUploadApi = {
 };
 
 export const menuCopyApi = {
+  reuploadPreview: (data: object) => client.post('/integrations/menu-copy/reuploads/preview', data),
+  reuploadCreate: (data: object) => client.post('/integrations/menu-copy/reuploads', data),
+  reuploadList: () => client.get('/integrations/menu-copy/reuploads'),
+  reuploadDetail: (id: string, page: number) => client.get(`/integrations/menu-copy/reuploads/${id}`, { params: { page } }),
+  reuploadStop: (id: string) => client.post(`/integrations/menu-copy/reuploads/${id}/stop`),
   list: () => client.get('/integrations/menu-copy/executions'),
   create: (data: object) => client.post('/integrations/menu-copy/executions', data),
   handshake: (data: object) => client.post('/integrations/menu-copy/handshake', data),
@@ -393,6 +424,18 @@ export const massiveRtboApi = {
 };
 
 export const didiStoreBindingsApi = {
+  quickUnbindPreview: (shopIds: string[]) =>
+    client.post<import('../types').DidiQuickUnbindPreview>(
+      '/integrations/didi-store-bindings/quick-unbind/preview', { shopIds },
+    ),
+  quickUnbind: (data: { shopIds: string[]; idempotencyKey: string; acknowledged: true }) =>
+    client.post<{
+      executions: import('../types').DidiStoreBindingExecution[];
+      errors: Array<{ applicationId: string; applicationName: string; shopIds: string[]; message: string }>;
+    }>(
+      '/integrations/didi-store-bindings/quick-unbind', data,
+    ),
+
   shops: (applicationId: string, pageNo = 1) => client.get<import('../types').DidiStoreBindingShopsResponse>(
     '/integrations/didi-store-bindings/shops',
     { params: { applicationId, pageNo, pageSize: 100 } },

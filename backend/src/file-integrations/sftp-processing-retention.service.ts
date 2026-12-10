@@ -34,7 +34,7 @@ export class SftpProcessingRetentionService {
     try {
       const executions = await this.prisma.fileIntegrationExecution.findMany({
         where: {
-          rule: { kind: FileIntegrationKind.price_filter },
+          rule: { kind: { in: [FileIntegrationKind.price_filter, FileIntegrationKind.stock_transform] } },
           finishedAt: { lt: cutoff },
           status: { notIn: ['pending', 'running'] },
         },

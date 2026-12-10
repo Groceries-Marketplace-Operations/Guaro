@@ -1,4 +1,11 @@
 export const zhCNOperations: Record<string, string> = {
+  'pages.applications.orderWebhookLogsStatusAcceptanceSkipped': '自动接单已关闭',
+  'pages.applications.orderWebhookAcceptanceTitle': '自动接单',
+  'pages.applications.orderWebhookAcceptanceHint': '启用后，本系统会向滴滴确认订单。如果由其他系统接单，请关闭此选项；验证、日志、去重和转发功能仍然保留。',
+  'pages.applications.orderWebhookAcceptanceAutomatic': '自动',
+  'pages.applications.orderWebhookAcceptanceExternal': '已关闭',
+  'pages.applications.orderWebhookAcceptanceScope': '适用于新收到的请求。正在处理的请求保留原模式。已跳过接单的订单在重试时仍会跳过。转发在下方单独配置。',
+  'pages.applications.orderWebhookAcceptanceSaved': '接单设置已保存。',
   // BPO Management
   'pages.bpoMgmt.title': 'OP Support 管理',
   'pages.bpoMgmt.subtitle': '{count} 位专员 · 团队绩效概览',

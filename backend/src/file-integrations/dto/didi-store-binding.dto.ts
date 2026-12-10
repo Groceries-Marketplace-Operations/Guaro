@@ -2,6 +2,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayMinSize,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsEnum,
@@ -172,6 +173,25 @@ export class CreateDidiStoreBindingExecutionDto {
   @IsOptional()
   @IsBoolean()
   productionAcknowledged?: boolean;
+}
+
+/** The operator supplies only DiDi shop_ids; Guaro resolves the credentials and pages. */
+export class QuickUnbindStoresDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(DIDI_MASS_MAX_SHOPS)
+  @ArrayUnique()
+  @IsString({ each: true })
+  @Matches(/^57\d{17}$/, { each: true, message: 'Every shopId must be an exact 19-digit DiDi shop_id beginning with 57' })
+  shopIds!: string[];
+}
+
+export class CreateQuickUnbindStoresDto extends QuickUnbindStoresDto {
+  @IsUUID()
+  idempotencyKey!: string;
+
+  @IsBoolean()
+  acknowledged!: boolean;
 }
 
 export class ListDidiStoreBindingExecutionsDto {

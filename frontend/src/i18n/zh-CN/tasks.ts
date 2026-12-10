@@ -1,4 +1,8 @@
 export const zhCNTasks: Record<string, string> = {
+  'pages.tasksList.assignedToFilter': '已分配人员',
+  'pages.tasksList.assignedToAll': '搜索已分配人员…',
+  'pages.tasksList.createdByFilter': '创建人',
+  'pages.tasksList.createdByAll': '搜索创建人…',
   // Tasks List
   'pages.tasksList.title': '任务',
   'pages.tasksList.subtitle': '{total} 个任务',

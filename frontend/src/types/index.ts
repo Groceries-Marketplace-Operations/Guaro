@@ -168,6 +168,7 @@ export interface Application {
 
 export interface ApplicationOrderWebhook {
   enabled: boolean;
+  autoAccept: boolean;
   url: string | null;
   createdAt: string | null;
   rotatedAt: string | null;
@@ -272,7 +273,7 @@ export interface ApplicationShopInventoryShop {
   fetchedAt: string;
 }
 
-export type DidiOrderWebhookEventOutcome = 'processing' | 'accepted' | 'deduplicated' | 'rejected' | 'failed';
+export type DidiOrderWebhookEventOutcome = 'processing' | 'accepted' | 'acceptance_skipped' | 'deduplicated' | 'rejected' | 'failed';
 export type DidiOrderWebhookEventStatus = DidiOrderWebhookEventOutcome;
 export type DidiOrderWebhookProfitMode = 'fixed_mxn' | 'percentage';
 export type DidiOrderWebhookShopResolutionSource = 'local' | 'inventory' | 'remote' | 'payload';
@@ -351,6 +352,7 @@ export interface DidiOrderWebhookEvent {
 }
 
 export interface DidiOrderWebhookEventSummary {
+  acceptance_skipped: number;
   total: number;
   accepted: number;
   failed: number;
@@ -513,6 +515,18 @@ export interface DidiStoreBindingSelectionResponse {
   shops: DidiStoreBindingShop[];
 }
 
+export interface DidiQuickUnbindPreview {
+  total: number;
+  groups: Array<{
+    application: Omit<DidiStoreBindingExecutionApplication, 'environment'> & {
+      environment: 'test' | 'production' | 'unconfigured';
+    };
+    guards: Pick<NonNullable<DidiStoreBindingShopsResponse['guards']>, 'canUnbind'>;
+    configurationError?: string;
+    shops: Array<{ shopId: string; appShopId: string; name?: string | null; brandName: string }>;
+  }>;
+}
+
 export interface DidiStoreBindingResult {
   shopId?: string | null;
   appShopId?: string | null;
@@ -593,6 +607,8 @@ export interface Task {
 }
 
 export interface TaskFilterOptions {
+  assignees: Array<Pick<Account, 'id' | 'name' | 'email'>>;
+  creators: Array<Pick<Account, 'id' | 'name' | 'email'>>;
   sections: Array<{ id: string; name: string; order: number }>;
   brands: Array<{ id: string; brandId: string; brandName: string; country: Country }>;
   taskTypes: Array<{
@@ -606,6 +622,8 @@ export interface TaskFilterOptions {
 }
 
 export interface TaskListParams {
+  assignedToId?: string;
+  createdById?: string;
   page?: number;
   limit?: number;
   q?: string;
@@ -1003,9 +1021,10 @@ export interface SftpApplication {
   updatedAt: string;
 }
 
-export type FileIntegrationKind = 'complex_promotion_reader' | 'price_filter' | 'store_file_splitter' | 'daily_status_activation';
+export type FileIntegrationKind = 'complex_promotion_reader' | 'price_filter' | 'store_file_splitter' | 'daily_status_activation' | 'stock_transform';
 
 export interface FileIntegrationFileResult {
+  appShopId?: string;
   fileName: string;
   size: number;
   modifiedAt: string;
@@ -1062,10 +1081,17 @@ export interface FileIntegrationRule {
   id: string;
   name: string;
   kind: FileIntegrationKind;
+  createdById?: string | null;
+  createdBy?: Pick<Account, 'id' | 'name' | 'email'> | null;
+  responsibleId?: string | null;
+  responsible?: Pick<Account, 'id' | 'name' | 'email'> | null;
+  lastConfigChangedAt?: string | null;
+  lastConfigChangedBy?: Pick<Account, 'id' | 'name' | 'email'> | null;
   filterMode?: 'amount' | 'code' | 'amount_and_code';
   country?: string;
   active: boolean;
   intervalMinutes?: number;
+  stockRunTimes?: string[];
   dailyTime?: string;
   timezone: string;
   parallelism: number;
@@ -1077,8 +1103,15 @@ export interface FileIntegrationRule {
   thresholdAmount?: string;
   delimiter?: string;
   priceColumn?: number;
+  stockColumn?: number;
+  stockRules?: Array<{ above: number; setTo: number }>;
+  stockTargets?: Array<{ appShopId: string; upc: string; overrides?: Array<{
+    operator: 'eq' | 'gt' | 'gte' | 'lte' | 'any'; value: number; setTo: number;
+    action?: 'set' | 'subtract' | 'reduce_percent' }> }>;
   upcColumn?: number;
   excludedUpcs: string[];
+  includedShopIds: string[];
+  includedAppShopIds: string[];
   maxFilesPerRun: number;
   fileState: { total: number; pending: number; running: number; done: number; failed: number };
   sftpApplicationId: string;

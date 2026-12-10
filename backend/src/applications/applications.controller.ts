@@ -9,6 +9,7 @@ import { Permissions } from '../access-control/permissions.decorator';
 import { ApplicationsService } from './applications.service';
 import { CreateApplicationDto } from './dto/create-application.dto';
 import { UpdateApplicationDto } from './dto/update-application.dto';
+import { UpdateOrderWebhookSettingsDto } from './dto/update-order-webhook-settings.dto';
 import { UpdateOrderWebhookFinanceDto } from './dto/update-order-webhook-finance.dto';
 import { UpdateOrderWebhookForwardingDto } from './dto/update-order-webhook-forwarding.dto';
 
@@ -74,6 +75,16 @@ export class ApplicationsController {
     return this.applicationsService.disableOrderWebhook(id);
   }
 
+  @Patch(':id/order-webhook')
+  @Header('Cache-Control', 'no-store')
+  @Permissions('applications.update')
+  @Roles(AccountRole.admin, AccountRole.super_admin)
+  updateOrderWebhookSettings(
+    @Param('id') id: string,
+    @Body() dto: UpdateOrderWebhookSettingsDto,
+  ) {
+    return this.applicationsService.updateOrderWebhookSettings(id, dto);
+  }
   @Patch(':id/order-webhook/finance')
   @Header('Cache-Control', 'no-store')
   @Permissions('applications.update')

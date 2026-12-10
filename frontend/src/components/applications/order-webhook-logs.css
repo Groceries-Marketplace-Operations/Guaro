@@ -22,7 +22,7 @@
 .order-webhook-refresh { display: flex; align-items: center; gap: 10px; }
 .order-webhook-refresh > span { color: var(--text-muted); font-size: .67rem; white-space: nowrap; }
 
-.order-webhook-summary { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-bottom: 14px; }
+.order-webhook-summary { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; margin-bottom: 14px; }
 .order-webhook-summary button {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; padding: 10px 12px;
   border: 1px solid var(--border); border-radius: var(--radius-md); cursor: pointer; color: var(--text-secondary); background: var(--surface);
@@ -67,6 +67,7 @@
 .order-webhook-log-status::before { width: 5px; height: 5px; border-radius: 50%; background: currentColor; content: ''; }
 .order-webhook-log-status.is-accepted { color: var(--green-text); background: var(--green-bg); }
 .order-webhook-log-status.is-deduplicated { color: var(--text-secondary); background: var(--surface-2); }
+.order-webhook-log-status.is-acceptance_skipped { color: var(--text-secondary); background: var(--surface-2); }
 .order-webhook-log-status.is-rejected { color: var(--amber-text); background: var(--amber-bg); }
 .order-webhook-log-status.is-failed { color: var(--red-text); background: var(--red-bg); }
 .order-webhook-log-status.is-processing { color: var(--blue-text); background: var(--blue-bg); }

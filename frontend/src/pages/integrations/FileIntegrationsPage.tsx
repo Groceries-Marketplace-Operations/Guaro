@@ -32,6 +32,8 @@ interface RuleForm {
   priceColumn: number;
   upcColumn: number;
   excludedUpcs: string;
+  shopFilterEnabled: boolean;
+  includedShopIds: string;
   maxFilesPerRun: number;
 }
 
@@ -45,9 +47,11 @@ const MAX_SFTP_CODE_FILE_BYTES = 7_000_000;
 function initialForm(kind: FileIntegrationKind): RuleForm {
   return kind === 'price_filter'
     ? { name: '', kind, filterMode: 'code', country: '', sftpApplicationId: '', active: false, intervalMinutes: 1440,
-      filePattern: '*', sourceScope: 'all', thresholdAmount: 374000, delimiter: '', priceColumn: 4, upcColumn: 0, excludedUpcs: '', maxFilesPerRun: 700 }
+      filePattern: '*', sourceScope: 'all', thresholdAmount: 374000, delimiter: '', priceColumn: 4, upcColumn: 0, excludedUpcs: '',
+      shopFilterEnabled: false, includedShopIds: '', maxFilesPerRun: 700 }
     : { name: '', kind, filterMode: 'amount', country: '', sftpApplicationId: '', active: false, intervalMinutes: 1440,
-      filePattern: '*', sourceScope: 'all', thresholdAmount: 0, delimiter: '', priceColumn: 0, upcColumn: 0, excludedUpcs: '', maxFilesPerRun: 20 };
+      filePattern: '*', sourceScope: 'all', thresholdAmount: 0, delimiter: '', priceColumn: 0, upcColumn: 0, excludedUpcs: '',
+      shopFilterEnabled: false, includedShopIds: '', maxFilesPerRun: 20 };
 }
 
 function listValues(value: string) {
@@ -123,6 +127,7 @@ export default function FileIntegrationsPage({ kind, standaloneSftp = false }: {
       && rule.sourceScope === (form.sourceScope.trim() || 'all'))
     : undefined;
   const codeValues = useMemo(() => listValues(form.excludedUpcs), [form.excludedUpcs]);
+  const shopIdValues = useMemo(() => listValues(form.includedShopIds), [form.includedShopIds]);
   const needsAmount = form.filterMode !== 'code';
   const needsCodes = form.filterMode !== 'amount';
   const willResetTracking = Boolean(editing && isFilter && (
@@ -135,12 +140,13 @@ export default function FileIntegrationsPage({ kind, standaloneSftp = false }: {
     || (editing.priceColumn ?? null) !== (needsAmount ? form.priceColumn : null)
     || (editing.upcColumn ?? null) !== (needsCodes ? form.upcColumn : null)
     || editing.excludedUpcs.join('\n') !== (needsCodes ? codeValues.join('\n') : '')
+    || (editing.includedShopIds ?? []).join('\n') !== (form.shopFilterEnabled ? shopIdValues.join('\n') : '')
     || (editing.thresholdAmount == null ? null : Number(editing.thresholdAmount)) !== (needsAmount ? form.thresholdAmount : null)
   ));
   const filteredRules = useMemo(() => rules.filter(rule => {
     const mode = rule.filterMode ?? 'amount';
     const latest = rule.executions[0];
-    const matchesText = `${rule.name} ${rule.sftpApplication.name} ${rule.country ?? ''} ${rule.filePattern}`
+    const matchesText = `${rule.name} ${rule.sftpApplication.name} ${rule.country ?? ''} ${rule.filePattern} ${(rule.includedShopIds ?? []).join(' ')}`
       .toLocaleLowerCase().includes(ruleSearch.trim().toLocaleLowerCase());
     const matchesState = ruleState === 'all' || (ruleState === 'active' && rule.active)
       || (ruleState === 'inactive' && !rule.active)
@@ -161,14 +167,16 @@ export default function FileIntegrationsPage({ kind, standaloneSftp = false }: {
   const refresh = () => qc.invalidateQueries({ queryKey: ['file-integrations', kind] });
   const save = useMutation({
     mutationFn: () => {
+      const { shopFilterEnabled, ...baseForm } = form;
       const data = {
-        ...form,
+        ...baseForm,
         country: form.country || undefined,
         filterMode: isFilter ? form.filterMode : undefined,
         thresholdAmount: isFilter && needsAmount ? form.thresholdAmount : undefined,
         priceColumn: isFilter && needsAmount ? form.priceColumn : undefined,
         upcColumn: isFilter && needsCodes ? form.upcColumn : undefined,
         excludedUpcs: isFilter ? (needsCodes ? codeValues : []) : undefined,
+        includedShopIds: isFilter ? (shopFilterEnabled ? shopIdValues : []) : undefined,
         intervalMinutes: form.intervalMinutes || undefined,
         delimiter: form.delimiter || undefined,
       };
@@ -192,7 +200,10 @@ export default function FileIntegrationsPage({ kind, standaloneSftp = false }: {
       active: rule.active && rule.sftpApplication.active, intervalMinutes: rule.intervalMinutes ?? 1440, filePattern: rule.filePattern,
       sourceScope: rule.sourceScope, thresholdAmount: Number(rule.thresholdAmount ?? 0), delimiter: rule.delimiter ?? '',
       priceColumn: rule.priceColumn ?? 0, upcColumn: rule.upcColumn ?? (rule.country === 'CO' ? 0 : 1),
-      excludedUpcs: (rule.excludedUpcs ?? []).join('\n'), maxFilesPerRun: rule.maxFilesPerRun,
+      excludedUpcs: (rule.excludedUpcs ?? []).join('\n'),
+      shopFilterEnabled: (rule.includedShopIds ?? []).length > 0,
+      includedShopIds: (rule.includedShopIds ?? []).join('\n'),
+      maxFilesPerRun: rule.maxFilesPerRun,
     });
     setError(''); setCodeImportError(''); setOpen(true);
   };
@@ -351,6 +362,7 @@ export default function FileIntegrationsPage({ kind, standaloneSftp = false }: {
                   <span className="badge">{rule.sftpApplication.name}</span>
                   <span className="badge">Archivos: {rule.filePattern}</span>
                   {isFilter && <span className="badge">Alcance: {rule.sourceScope === 'city_club' ? 'solo City Club' : 'cuenta SFTP y patrón'}</span>}
+                  {isFilter && (rule.includedShopIds ?? []).length > 0 && <span className="badge" style={{ color: 'var(--orange-dark)' }}>Tiendas: {rule.includedShopIds.length.toLocaleString('es-MX')}</span>}
                   {isFilter && <span className="badge">Hoy · {rule.country === 'CO' ? 'Bogotá' : 'Ciudad de México'}</span>}
                   {isFilter && <span className="badge">{filterModeLabel(mode)}</span>}
                   {isFilter && mode !== 'code' && <span className="badge">Monto &gt; {amountLabel}</span>}
@@ -362,6 +374,10 @@ export default function FileIntegrationsPage({ kind, standaloneSftp = false }: {
                   {mode === 'amount' ? `el monto supera ${amountLabel}.`
                     : mode === 'code' ? `el UPC está en la lista de ${rule.excludedUpcs.length.toLocaleString('es-MX')}.`
                       : `el UPC está en la lista de ${rule.excludedUpcs.length.toLocaleString('es-MX')} o el monto supera ${amountLabel}.`}
+                </p>}
+                {isFilter && (rule.includedShopIds ?? []).length > 0 && <p className="sftp-processing-criteria">
+                  <strong>Solo se procesan los archivos de </strong>
+                  {rule.includedShopIds.length.toLocaleString('es-MX')} tienda{rule.includedShopIds.length === 1 ? '' : 's'} seleccionada{rule.includedShopIds.length === 1 ? '' : 's'} por Shop ID.
                 </p>}
                 {isFilter && rule.country === 'MX' && /city\s*club/i.test(rule.name) && rule.sourceScope !== 'city_club' &&
                   <p className="sftp-processing-notice">El nombre menciona City Club, pero el alcance actual depende solo de la cuenta y del patrón {rule.filePattern}. Comprueba que ese patrón no incluya otras tiendas.</p>}
@@ -401,7 +417,7 @@ export default function FileIntegrationsPage({ kind, standaloneSftp = false }: {
               {expanded === latest.id && <div className="table-wrap" style={{ marginTop: 12 }}><table>
                 <thead><tr><th>Archivo</th><th>Filas</th><th>Conservadas</th><th>Eliminadas</th><th>Resultado</th></tr></thead>
                 <tbody>{(latest.result?.files ?? []).map(file => <tr key={file.fileName}>
-                  <td className="td-mono">{file.fileName}</td><td>{file.rowsRead}</td><td>{file.rowsKept}</td><td>{file.rowsRemoved}<div className="text-muted" style={{ fontSize: '.65rem' }}>{file.rowsRemovedByAmount ?? 0} por monto · {file.rowsRemovedByUpc ?? 0} por UPC</div></td>
+                  <td className="td-mono">{file.fileName}{file.appShopId && <div className="text-muted" style={{ fontSize: '.65rem' }}>appShopId: {file.appShopId}</div>}</td><td>{file.rowsRead}</td><td>{file.rowsKept}</td><td>{file.rowsRemoved}<div className="text-muted" style={{ fontSize: '.65rem' }}>{file.rowsRemovedByAmount ?? 0} por monto · {file.rowsRemovedByUpc ?? 0} por UPC</div></td>
                   <td>{file.error ? <span style={{ color: 'var(--red)' }}>{file.error}</span> : file.skipped ?? (isFilter
                     ? <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                       {file.beforeFile && file.afterFile && <>
@@ -421,7 +437,7 @@ export default function FileIntegrationsPage({ kind, standaloneSftp = false }: {
 
     {open && canConfigure && <Modal className={isFilter ? 'modal--sftp-rule' : ''} title={editing ? 'Editar regla SFTP' : 'Nueva regla SFTP'} onClose={() => setOpen(false)} footer={<>
       <button className="btn btn-ghost" onClick={() => setOpen(false)}>Cancelar</button>
-      <button className="btn btn-primary" disabled={save.isPending || !!duplicateRule || !form.name.trim() || !form.sftpApplicationId || (isFilter && !form.country) || (needsAmount && form.thresholdAmount <= 0) || (needsCodes && codeValues.length === 0) || codeValues.length > MAX_SFTP_FILTER_CODES || codeValues.some(code => code.length > 64)} onClick={() => {
+      <button className="btn btn-primary" disabled={save.isPending || !!duplicateRule || !form.name.trim() || !form.sftpApplicationId || (isFilter && !form.country) || (needsAmount && form.thresholdAmount <= 0) || (needsCodes && codeValues.length === 0) || codeValues.length > MAX_SFTP_FILTER_CODES || codeValues.some(code => code.length > 64) || (form.shopFilterEnabled && shopIdValues.length === 0) || shopIdValues.length > 5_000 || shopIdValues.some(value => value.length > 64)} onClick={() => {
         if (willResetTracking && !window.confirm('Cambiar la selección o los filtros reiniciará el seguimiento. La próxima ejecución revisará de nuevo los archivos modificados hoy. ¿Guardar los cambios?')) return;
         save.mutate();
       }}>{save.isPending ? 'Guardando…' : editing ? 'Guardar cambios' : 'Guardar regla'}</button>
@@ -459,6 +475,23 @@ export default function FileIntegrationsPage({ kind, standaloneSftp = false }: {
         <div className="form-row">
           <div className="form-group"><label className="form-label">Alcance dentro de la cuenta SFTP</label><select className="form-input" value={form.sourceScope} onChange={event => setForm(value => ({ ...value, sourceScope: event.target.value }))}><option value="all">Todos los archivos que coincidan con el patrón</option>{canUseCityClub && <option value="city_club">Solo tiendas City Club</option>}</select><p className="form-hint">Solo archivos modificados hoy en la carpeta principal de esta cuenta. {canUseCityClub ? 'Para City Club, el ID del archivo se compara con las tiendas de esa marca en Guaro.' : selectedSftpApp?.name.toLowerCase().includes('cencosud') ? 'En Cencosud, * incluye Metro, Easy y Jumbo.' : 'El patrón y la cuenta determinan qué archivos se incluyen.'}</p></div>
           {needsAmount && <div className="form-group"><label className="form-label">Columna del monto (inicia en 0)</label><input className="form-input" type="number" min={0} value={form.priceColumn} onChange={event => setForm(value => ({ ...value, priceColumn: Number(event.target.value) }))} /><p className="form-hint">La columna 4 es la quinta posición. Verifica el separador y la estructura de los archivos de esta cuenta.</p></div>}
+        </div>
+        <div className="sftp-processing-code-input">
+          <div className="form-group">
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <input type="checkbox" checked={form.shopFilterEnabled} onChange={event => setForm(value => ({ ...value, shopFilterEnabled: event.target.checked }))} />
+              Discriminar archivos por Shop ID de tienda
+            </label>
+            <p className="form-hint">Al activarlo, Tequila convierte cada Shop ID a su appShopId y procesa únicamente los archivos de esas tiendas.</p>
+          </div>
+          {form.shopFilterEnabled && <div className="form-group">
+            <label className="form-label">Shop ID incluidos * ({shopIdValues.length.toLocaleString('es-MX')} / 5,000)</label>
+            <textarea className="form-input td-mono" rows={5} placeholder={'5764607713611615243\n5764607549358476344'} value={form.includedShopIds} onChange={event => setForm(value => ({ ...value, includedShopIds: event.target.value }))} />
+            <p className="form-hint">Pega el Shop ID disponible para el operador. Tequila valida que la tienda exista y usa internamente su appShopId para identificar el archivo.</p>
+            {shopIdValues.length > 0 && <p className="form-hint">Muestra: <span className="td-mono">{shopIdValues.slice(0, 8).join(', ')}{shopIdValues.length > 8 ? '…' : ''}</span></p>}
+            {shopIdValues.length > 5_000 && <div className="error-banner">La regla admite hasta 5,000 Shop ID únicos.</div>}
+            {shopIdValues.some(value => value.length > 64) && <div className="error-banner">Cada Shop ID debe tener máximo 64 caracteres.</div>}
+          </div>}
         </div>
         {needsCodes && <div className="sftp-processing-code-input">
           <div className="form-group"><label className="form-label">Códigos a eliminar * ({codeValues.length.toLocaleString('es-MX')} / {MAX_SFTP_FILTER_CODES_LABEL})</label>

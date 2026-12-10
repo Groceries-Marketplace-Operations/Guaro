@@ -37,6 +37,9 @@ import { UpcActivityPriceScheduler } from './upc-activity-price.scheduler';
 import { UpcActivityPriceService } from './upc-activity-price.service';
 import { PromoManagerAccessController } from './promo-manager-access.controller';
 import { PromoManagerProxyController } from './promo-manager-proxy.controller';
+import { StockControlItemService } from './stock-control-item.service';
+import { MenuReuploadService } from './menu-reupload.service';
+import { MenuReuploadProcessor } from './menu-reupload.processor';
 import { SftpProcessingRetentionService } from './sftp-processing-retention.service';
 
 @Module({
@@ -44,6 +47,7 @@ import { SftpProcessingRetentionService } from './sftp-processing-retention.serv
     BullModule.registerQueue({ name: 'file-integrations' }),
     BullModule.registerQueue({ name: 'targeted-menu' }),
     BullModule.registerQueue({ name: 'menu-copy' }),
+    BullModule.registerQueue({ name: 'menu-reupload' }),
     BullModule.registerQueue({ name: 'offer-menu-upload' }),
     BullModule.registerQueue({ name: 'massive-rtbo' }),
     BullModule.registerQueue({ name: 'didi-store-bindings' }),
@@ -52,6 +56,7 @@ import { SftpProcessingRetentionService } from './sftp-processing-retention.serv
   controllers: [FileIntegrationsController, PromotionApiController, PromoManagerAccessController, PromoManagerProxyController, BrandPromotionsController, TargetedMenuController, MenuCopyController, OfferMenuUploadController, MassiveRtboController, DidiStoreBindingsController, UpcActivityPriceController],
   providers: [
     FileIntegrationsService,
+    StockControlItemService,
     FileIntegrationProcessor,
     FileIntegrationScheduler,
     SftpProcessingRetentionService,
@@ -65,6 +70,8 @@ import { SftpProcessingRetentionService } from './sftp-processing-retention.serv
     TargetedMenuScheduler,
     MenuCopyService,
     MenuCopyProcessor,
+    MenuReuploadService,
+    MenuReuploadProcessor,
     OfferMenuUploadService,
     OfferMenuUploadProcessor,
     OfferMenuUploadScheduler,
