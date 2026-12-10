@@ -336,6 +336,8 @@ export class TasksService {
       country?: Country;
       taskTypeId?: string;
       priority?: TaskPriority;
+      assignedToId?: string;
+      createdById?: string;
     } = {},
   ) {
     const {
@@ -348,6 +350,8 @@ export class TasksService {
       country,
       taskTypeId,
       priority,
+      assignedToId,
+      createdById,
     } = filters;
     const skip = (page - 1) * limit;
     const where = await this.taskWhere(roles, accountId, sectionId, {
@@ -358,6 +362,8 @@ export class TasksService {
       country,
       taskTypeId,
       priority,
+      assignedToId,
+      createdById,
     });
 
     const [data, total] = await Promise.all([
@@ -416,7 +422,7 @@ export class TasksService {
   async filterOptions(roles: AccountRole[], accountId: string, sectionId: string | null) {
     const allowedSectionIds = await this.sectionAccess.accessibleSectionIds({ id: accountId, roles, sectionId });
     const visibleTaskWhere = await this.taskWhere(roles, accountId, sectionId);
-    const [sections, taskTypes, brands, formCountries] = await Promise.all([
+    const [sections, taskTypes, brands, formCountries, assignees, creators] = await Promise.all([
       this.prisma.section.findMany({
         where: allowedSectionIds === null ? undefined : { id: { in: allowedSectionIds } },
         select: { id: true, name: true, order: true },
@@ -447,6 +453,20 @@ export class TasksService {
         select: { valor: true },
         distinct: ['valor'],
       }),
+      this.prisma.account.findMany({
+        where: { assignedSteps: { some: {
+          task: visibleTaskWhere,
+          status: { in: [StepStatus.pending, StepStatus.in_progress, StepStatus.blocked] },
+          stepDefinition: { executionType: { not: ExecutionType.automatic } },
+        } } },
+        select: { id: true, name: true, email: true },
+        orderBy: [{ name: 'asc' }, { email: 'asc' }],
+      }),
+      this.prisma.account.findMany({
+        where: { createdTasks: { some: visibleTaskWhere } },
+        select: { id: true, name: true, email: true },
+        orderBy: [{ name: 'asc' }, { email: 'asc' }],
+      }),
     ]);
     const countryValues = [
       ...brands.map(row => row.country),
@@ -457,7 +477,7 @@ export class TasksService {
         typeof value === 'string' && Object.values(Country).includes(value as Country)
       ))
       .sort();
-    return { sections, brands, taskTypes, countries };
+    return { sections, brands, taskTypes, countries, assignees, creators };
   }
 
   async shopOptions(brandId: string, query?: string, requestedLimit = 75) {
@@ -499,6 +519,8 @@ export class TasksService {
       country?: Country;
       taskTypeId?: string;
       priority?: TaskPriority;
+      assignedToId?: string;
+      createdById?: string;
     } = {},
   ): Promise<Prisma.TaskWhereInput> {
     const isSuperAdmin = roles.includes(AccountRole.super_admin);
@@ -534,6 +556,14 @@ export class TasksService {
     if (filters.brandId) AND.push({ brandId: filters.brandId });
     if (filters.sectionId) AND.push({ taskType: { sectionId: filters.sectionId } });
     if (filters.taskTypeId) AND.push({ taskTypeId: filters.taskTypeId });
+    if (filters.createdById) AND.push({ createdById: filters.createdById });
+    if (filters.assignedToId) AND.push({
+      stepInstances: { some: {
+        assignedToId: filters.assignedToId,
+        status: { in: [StepStatus.pending, StepStatus.in_progress, StepStatus.blocked] },
+        stepDefinition: { executionType: { not: ExecutionType.automatic } },
+      } },
+    });
     if (filters.country) AND.push({
       OR: [
         { brand: { country: filters.country } },

@@ -11,6 +11,7 @@ import type {
 } from '../../types';
 import ApplicationSearchField from './ApplicationSearchField';
 import DidiStoreBindingExecutionsPanel from './DidiStoreBindingExecutionsPanel';
+import DidiQuickUnbindSection from './DidiQuickUnbindSection';
 
 type Operation = DidiStoreBindingAction;
 
@@ -673,6 +674,10 @@ export default function DidiStoreBindingsSection() {
   const unbindListEstimateMinutes = Math.ceil((unbindRemotePages * 20) / 60);
 
   return <section style={{ marginBottom: 22 }}>
+    <DidiQuickUnbindSection />
+    <details className="card" style={{ padding: 14, marginBottom: 14 }}>
+      <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Opciones avanzadas: Bind y Unbind por catálogo o archivo</summary>
+      <div style={{ paddingTop: 14 }}>
     <div className="card" style={{ padding: 18, marginBottom: 14 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, alignItems: 'flex-start', flexWrap: 'wrap' }}>
         <div style={{ maxWidth: 760 }}>
@@ -962,5 +967,7 @@ export default function DidiStoreBindingsSection() {
         <input className="form-input td-mono" value={confirmation} autoComplete="off" spellCheck={false} onChange={event => setConfirmation(event.target.value)} />
       </div>
     </Modal>}
+      </div>
+    </details>
   </section>;
 }

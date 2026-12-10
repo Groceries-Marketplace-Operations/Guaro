@@ -8,18 +8,20 @@ import { mkdir, writeFile } from 'fs/promises';
 import { posix, resolve } from 'path';
 import SftpClient = require('ssh2-sftp-client');
 import { PrismaService } from '../prisma/prisma.service';
-import { cityClubFileMatches, detectDelimiter, filesModifiedToday, filterSftpRows, looksLikeCityClub, normalizeUpc, priceFilterTimeZone, sorianaShopIdFromFileName, wildcardToRegExp } from './file-integration.util';
+import { appShopIdFromFileName, cityClubFileMatches, detectDelimiter, fileMatchesAppShopIds, filesModifiedToday, filterSftpRows, looksLikeCityClub, normalizeUpc, priceFilterTimeZone, sorianaShopIdFromFileName, sorianaStockFilesForToday, wildcardToRegExp } from './file-integration.util';
 import { lastTimestampDate, localDateKey, transformDailyStatusCsv } from './daily-status-activation.util';
 import { parsePromotionLines, promotionShopIdFromFileName } from './promotion-file.util';
 import { SftpConnectionService } from './sftp-connection.service';
 import { StorePromotionStorageService } from './store-promotion-storage.service';
 import { extractStoreFileDate, pickStoreFileCandidate, splitStoreFile } from './store-file-splitter.util';
+import { normalizeStockTargets, StockOutputSnapshot, transformSorianaStock } from './stock-transform.util';
 
 class FileIntegrationCancelledError extends Error {}
 class SftpOperationTimeoutError extends Error {}
 
 const PROMOTION_SHOPS_PER_RUN_LIMIT = 20;
 const FILE_STATE_RETENTION_DAYS = 7;
+const STOCK_STATE_RETENTION_DAYS = 1;
 const FILE_MAX_ATTEMPTS = 3;
 
 interface RemoteFileMetadata {
@@ -30,6 +32,7 @@ interface RemoteFileMetadata {
 
 interface FileResult {
   fileName: string;
+  appShopId?: string;
   size: number;
   modifiedAt: string;
   rowsRead: number;
@@ -47,6 +50,7 @@ interface FileResult {
   promotionsStored?: number;
   invalidRows?: number;
   rowsChanged?: number;
+  rowsAlreadyAdjusted?: number;
   alreadyActiveLines?: number;
   skipped?: string;
   error?: string;
@@ -77,6 +81,7 @@ export class FileIntegrationProcessor extends WorkerHost {
     });
     if (!execution) return;
     const { rule } = execution;
+    const stateful = rule.kind === FileIntegrationKind.price_filter || rule.kind === FileIntegrationKind.stock_transform;
     if (rule.kind === FileIntegrationKind.store_file_splitter) {
       return this.processStoreFileSplitter(executionId, rule, started);
     }
@@ -86,6 +91,7 @@ export class FileIntegrationProcessor extends WorkerHost {
     const storeArtifacts = rule.kind === FileIntegrationKind.price_filter
       && this.config.get('FILE_INTEGRATIONS_STORE_ARTIFACTS', 'false').toLowerCase() === 'true';
     const excludedUpcs = new Set(rule.excludedUpcs.map(normalizeUpc).filter(Boolean));
+    const includedAppShopIds = new Set(rule.includedAppShopIds);
     let cityClubShopIds: Set<string> | null = null;
 
     const results: FileResult[] = [];
@@ -97,33 +103,68 @@ export class FileIntegrationProcessor extends WorkerHost {
     let bytesRead = BigInt(0);
     let newestModifiedAt = rule.lastRemoteModifiedAt;
     let priceScanAt: Date | null = null;
+    let connectedWorkers = 0;
+    const requestedStockWorkers = Number(this.config.get('STOCK_SFTP_WORKERS', '15'));
+    const stockWorkers = Number.isFinite(requestedStockWorkers)
+      ? Math.min(Math.max(Math.trunc(requestedStockWorkers), 1), 15) : 10;
+    let lastProgressAt = 0;
+    let lastCurrentFileAt = 0;
+    let progressTail: Promise<unknown> = Promise.resolve();
+    const persistProgress = () => {
+      if (rule.kind === FileIntegrationKind.stock_transform && Date.now() - lastProgressAt < 1_000) {
+        return Promise.resolve();
+      }
+      lastProgressAt = Date.now();
+      const snapshot = { filesProcessed, rowsRead, rowsKept, rowsRemoved, bytesRead };
+      const pending = progressTail.then(() => this.prisma.fileIntegrationExecution.update({
+        where: { id: executionId }, data: snapshot,
+      }));
+      progressTail = pending.catch(() => undefined);
+      return pending;
+    };
 
     try {
       if (rule.kind === FileIntegrationKind.price_filter && rule.sourceScope === 'city_club') {
         cityClubShopIds = await this.loadCityClubShopIds();
       }
-      await this.sftp.withClient(rule.sftpApplicationId, async (client, rootPath) => {
+      const stockTargetShopIds = rule.kind === FileIntegrationKind.stock_transform
+        ? new Set(normalizeStockTargets(rule.stockTargets).map(target => target.appShopId))
+        : null;
+      await this.sftp.withClientPool(rule.sftpApplicationId,
+        rule.kind === FileIntegrationKind.stock_transform ? stockWorkers : 1,
+        async (clients, rootPath) => {
+        connectedWorkers = clients.length;
+        const client = clients[0];
         await this.ensureActive(executionId);
         const matcher = wildcardToRegExp(rule.filePattern);
         const matchedFiles = (await this.withSftpTimeout(client, client.list(rootPath), 'SFTP directory listing'))
           .filter(file => file.type === '-' && matcher.test(file.name))
           .sort((a, b) => a.modifyTime - b.modifyTime || a.name.localeCompare(b.name));
         const cityClubIdsForScan = cityClubShopIds;
-        const scopedFiles = cityClubIdsForScan
+        const sourceScopedFiles = cityClubIdsForScan
           ? matchedFiles.filter(file => {
               const shopId = sorianaShopIdFromFileName(file.name);
               return shopId ? cityClubIdsForScan.has(shopId) : cityClubFileMatches(file.name, cityClubIdsForScan);
             })
           : matchedFiles;
-        const allFiles = rule.kind === FileIntegrationKind.price_filter
-          ? filesModifiedToday(scopedFiles, new Date(started), priceFilterTimeZone(rule.country))
-          : scopedFiles;
+        const scopedFiles = includedAppShopIds.size > 0
+          ? sourceScopedFiles.filter(file => fileMatchesAppShopIds(file.name, includedAppShopIds))
+          : sourceScopedFiles;
+        const allFiles = rule.kind === FileIntegrationKind.stock_transform
+          ? sorianaStockFilesForToday(
+              scopedFiles, new Date(started), priceFilterTimeZone(rule.country), stockTargetShopIds!,
+            )
+          : stateful
+            ? filesModifiedToday(scopedFiles, new Date(started), priceFilterTimeZone(rule.country))
+            : scopedFiles;
         filesScanned = allFiles.length;
         const newFiles = rule.lastRemoteModifiedAt
           ? allFiles.filter(file => file.modifyTime > rule.lastRemoteModifiedAt!.getTime())
           : allFiles;
-        const pricePlan = rule.kind === FileIntegrationKind.price_filter
-          ? await this.priceFilterCandidates(rule.id, rule.fileStateInitializedAt, allFiles, rule.maxFilesPerRun)
+        const pricePlan = stateful
+          ? await this.priceFilterCandidates(rule.id, rule.fileStateInitializedAt, allFiles,
+              rule.kind === FileIntegrationKind.stock_transform ? Math.max(rule.maxFilesPerRun, 2_000) : rule.maxFilesPerRun,
+              rule.kind === FileIntegrationKind.stock_transform ? STOCK_STATE_RETENTION_DAYS : FILE_STATE_RETENTION_DAYS)
           : null;
         priceScanAt = pricePlan?.scanAt ?? null;
         const candidates = rule.kind === FileIntegrationKind.complex_promotion_reader
@@ -140,10 +181,23 @@ export class FileIntegrationProcessor extends WorkerHost {
         });
         const outputDir = resolve(process.cwd(), 'uploads', 'integrations', executionId);
         if (storeArtifacts) await mkdir(outputDir, { recursive: true });
-
-        for (const file of candidates) {
+        if (rule.kind === FileIntegrationKind.stock_transform
+          && this.config.get('FILE_INTEGRATIONS_REMOTE_WRITE_ENABLED', 'false') !== 'true') {
+          throw new Error('Remote replacement is disabled in this environment');
+        }
+        const backupPrepared = rule.kind === FileIntegrationKind.stock_transform && candidates.length > 0;
+        if (backupPrepared) {
+          const backupDirectory = posix.join(rootPath, '.tequila-backup', executionId);
+          await this.withSftpTimeout(client, client.mkdir(backupDirectory, true),
+            'creation of ' + backupDirectory);
+        }
+        let nextFileIndex = 0;
+        const processQueue = async (workerClient: SftpClient) => {
+        while (nextFileIndex < candidates.length) {
+          const file = candidates[nextFileIndex++];
+          const client = workerClient;
           await this.ensureActive(executionId);
-          if (rule.kind === FileIntegrationKind.price_filter) {
+          if (stateful) {
             const claimedFile = await this.prisma.fileIntegrationFileState.updateMany({
               where: {
                 ruleId: rule.id,
@@ -159,14 +213,19 @@ export class FileIntegrationProcessor extends WorkerHost {
             });
             if (!claimedFile.count) continue;
           }
-          await this.prisma.fileIntegrationExecution.update({
-            where: { id: executionId }, data: { currentFile: file.name },
-          });
+          if (rule.kind !== FileIntegrationKind.stock_transform || Date.now() - lastCurrentFileAt >= 1_000) {
+            lastCurrentFileAt = Date.now();
+            await this.prisma.fileIntegrationExecution.update({
+              where: { id: executionId }, data: { currentFile: file.name },
+            });
+          }
           const modifiedAt = new Date(file.modifyTime);
           const base: FileResult = {
             fileName: file.name, size: file.size, modifiedAt: modifiedAt.toISOString(),
+            appShopId: appShopIdFromFileName(file.name, includedAppShopIds) ?? undefined,
             rowsRead: 0, rowsKept: 0, rowsRemoved: 0, invalidAmounts: 0, delimiter: rule.delimiter || 'auto',
           };
+          let workerDisconnected = false;
           try {
             const remotePath = this.sftp.safeRemotePath(rootPath, file.name);
             const value = await this.withSftpTimeout(
@@ -177,11 +236,13 @@ export class FileIntegrationProcessor extends WorkerHost {
             await this.ensureActive(executionId);
             const buffer = Buffer.isBuffer(value) ? value : Buffer.from(String(value));
             bytesRead += BigInt(buffer.length);
-            const text = buffer.toString('utf8').replace(/^\uFEFF/, '');
-            const hasTrailingNewline = /\r?\n$/.test(text);
-            const lines = text.split(/\r?\n/);
+            const originalText = buffer.toString('utf8');
+            const stockFile = rule.kind === FileIntegrationKind.stock_transform;
+            const text = stockFile ? originalText : originalText.replace(/^\uFEFF/, '');
+            const hasTrailingNewline = stockFile ? false : /\r?\n$/.test(text);
+            const lines = stockFile ? [] : text.split(/\r?\n/);
             if (hasTrailingNewline && lines[lines.length - 1] === '') lines.pop();
-            const delimiter = detectDelimiter(lines[0] ?? '', rule.delimiter);
+            const delimiter = stockFile ? '|' : detectDelimiter(lines[0] ?? '', rule.delimiter);
             base.delimiter = delimiter === '\t' ? '\\t' : delimiter;
 
             if (rule.sourceScope === 'city_club' && !(cityClubShopIds
@@ -190,7 +251,7 @@ export class FileIntegrationProcessor extends WorkerHost {
               base.skipped = 'File does not belong to City Club';
               results.push(base);
               newestModifiedAt = this.maxDate(newestModifiedAt, modifiedAt);
-              if (rule.kind === FileIntegrationKind.price_filter) {
+              if (stateful) {
                 await this.markFileDone(rule.id, file.name, modifiedAt, file.size);
               }
               continue;
@@ -224,6 +285,66 @@ export class FileIntegrationProcessor extends WorkerHost {
               rowsRead += base.rowsRead;
               rowsKept += base.rowsKept;
               newestModifiedAt = this.maxDate(newestModifiedAt, modifiedAt);
+              continue;
+            }
+
+            if (rule.kind === FileIntegrationKind.stock_transform) {
+              const prior = await this.prisma.fileIntegrationFileState.findUnique({
+                where: { ruleId_fileName: { ruleId: rule.id, fileName: file.name } },
+                select: { stockFingerprint: true, stockOutputValues: true },
+              });
+              const transformed = transformSorianaStock(originalText, rule.stockRules, rule.stockTargets,
+                rule.stockColumn ?? 5, prior?.stockOutputValues);
+              base.rowsRead = transformed.rowsRead;
+              base.rowsKept = transformed.rowsRead;
+              base.rowsAlreadyAdjusted = transformed.rowsAlreadyAdjusted;
+              if (prior?.stockFingerprint === transformed.inputFingerprint) {
+                base.rowsChanged = 0;
+                base.remoteReplaced = false;
+                base.skipped = 'Stock values already match the last output';
+                newestModifiedAt = this.maxDate(newestModifiedAt, modifiedAt);
+                await this.markFileDone(rule.id, file.name, modifiedAt, file.size,
+                  transformed.inputFingerprint, transformed.inputSnapshot);
+                results.push(base);
+                filesProcessed++;
+                rowsRead += base.rowsRead;
+                rowsKept += base.rowsKept;
+                await persistProgress();
+                continue;
+              }
+              base.rowsChanged = transformed.rowsChanged;
+              if (transformed.rowsChanged > 0) {
+                await this.ensureActive(executionId);
+                // Persist the expected output before replacing the remote file. If the
+                // worker stops after the rename but before markFileDone, the next scan
+                // recognizes our output and does not subtract or reduce it again.
+                const prepared = await this.prisma.fileIntegrationFileState.updateMany({
+                  where: { ruleId: rule.id, fileName: file.name, status: 'running' },
+                  data: { stockFingerprint: transformed.outputFingerprint,
+                    stockOutputValues: transformed.outputSnapshot as Prisma.InputJsonValue },
+                });
+                if (prepared.count !== 1) throw new Error('Stock file state changed before remote replacement');
+                const replacement = await this.replaceRemoteFile(
+                  client, rootPath, file.name, Buffer.from(transformed.output, 'utf8'), executionId, backupPrepared,
+                  this.sha256(buffer),
+                );
+                base.remoteReplaced = true;
+                base.backupRemotePath = replacement.backupPath;
+                newestModifiedAt = this.maxDate(newestModifiedAt, replacement.modifiedAt);
+                await this.markFileDone(rule.id, file.name, replacement.modifiedAt, replacement.size,
+                  transformed.outputFingerprint, transformed.outputSnapshot);
+              } else {
+                base.remoteReplaced = false;
+                if (transformed.rowsAlreadyAdjusted > 0) base.skipped = 'Previously adjusted stock is unchanged';
+                newestModifiedAt = this.maxDate(newestModifiedAt, modifiedAt);
+                await this.markFileDone(rule.id, file.name, modifiedAt, file.size,
+                  transformed.outputFingerprint, transformed.outputSnapshot);
+              }
+              results.push(base);
+              filesProcessed++;
+              rowsRead += base.rowsRead;
+              rowsKept += base.rowsKept;
+              await persistProgress();
               continue;
             }
 
@@ -277,22 +398,25 @@ export class FileIntegrationProcessor extends WorkerHost {
             if (error instanceof FileIntegrationCancelledError || error instanceof SftpOperationTimeoutError) throw error;
             base.error = this.safeError(error);
             results.push(base);
-            if (rule.kind === FileIntegrationKind.price_filter) {
+            if (stateful) {
               await this.markFileFailed(rule.id, file.name, base.error);
             }
             this.logger.warn(`File integration ${executionId} failed for ${file.name}: ${base.error}`);
+            workerDisconnected = /ECONNRESET|EPIPE|Connection lost|No SFTP connection|Not connected|ENOTCONN|Channel closed/i.test(base.error);
           }
-          await this.prisma.fileIntegrationExecution.update({
-            where: { id: executionId },
-            data: { filesProcessed, rowsRead, rowsKept, rowsRemoved, bytesRead },
-          });
+          await persistProgress();
+          if (workerDisconnected) return;
         }
+        };
+        const settled = await Promise.allSettled(clients.map(processQueue));
+        const rejected = settled.find(value => value.status === 'rejected') as PromiseRejectedResult | undefined;
+        if (rejected) throw rejected.reason;
       });
 
       const failed = results.filter(value => value.error).length;
       const status = failed === 0 ? 'done' : filesProcessed > 0 ? 'partial_success' : 'failed';
       const finishedAt = new Date();
-      const remainingPending = rule.kind === FileIntegrationKind.price_filter && priceScanAt
+      const remainingPending = stateful && priceScanAt
         ? await this.prisma.fileIntegrationFileState.count({
             where: { ruleId: rule.id, status: 'pending', lastSeenAt: priceScanAt },
           })
@@ -308,6 +432,7 @@ export class FileIntegrationProcessor extends WorkerHost {
               files: results,
               newFiles: results.length,
               pendingFiles: remainingPending,
+              sftpWorkers: connectedWorkers,
               outputDirectory: storeArtifacts ? executionId : null,
             } as unknown as Prisma.InputJsonValue,
           },
@@ -325,7 +450,7 @@ export class FileIntegrationProcessor extends WorkerHost {
       ]);
     } catch (error) {
       const cancelled = error instanceof FileIntegrationCancelledError;
-      if (rule.kind === FileIntegrationKind.price_filter) {
+      if (stateful) {
         await this.prisma.fileIntegrationFileState.updateMany({
           where: { ruleId: rule.id, status: 'running' },
           data: {
@@ -595,6 +720,7 @@ export class FileIntegrationProcessor extends WorkerHost {
     initializedAt: Date | null,
     allFiles: RemoteFileMetadata[],
     limit: number,
+    retentionDays: number,
   ) {
     const scanAt = new Date();
     const existing = await this.prisma.fileIntegrationFileState.findMany({
@@ -665,7 +791,7 @@ export class FileIntegrationProcessor extends WorkerHost {
         data: { fileStateInitializedAt: scanAt },
       });
     }
-    const retentionCutoff = new Date(scanAt.getTime() - FILE_STATE_RETENTION_DAYS * 86_400_000);
+    const retentionCutoff = new Date(scanAt.getTime() - retentionDays * 86_400_000);
     await this.prisma.fileIntegrationFileState.deleteMany({
       where: { ruleId, status: 'done', lastSeenAt: { lt: retentionCutoff } },
     });
@@ -725,12 +851,15 @@ export class FileIntegrationProcessor extends WorkerHost {
     return names;
   }
 
-  private async markFileDone(ruleId: string, fileName: string, modifiedAt: Date, size: number) {
+  private async markFileDone(ruleId: string, fileName: string, modifiedAt: Date, size: number,
+    stockFingerprint?: string, stockOutputValues?: StockOutputSnapshot) {
     await this.prisma.fileIntegrationFileState.updateMany({
       where: { ruleId, fileName },
       data: {
         sourceModifiedAt: modifiedAt,
         fileSize: BigInt(size),
+        stockFingerprint: stockFingerprint ?? undefined,
+        stockOutputValues: stockOutputValues === undefined ? undefined : stockOutputValues as Prisma.InputJsonValue,
         status: 'done',
         lastError: null,
         processingAt: null,
@@ -799,6 +928,8 @@ export class FileIntegrationProcessor extends WorkerHost {
     fileName: string,
     filtered: Buffer,
     executionId: string,
+    backupDirectoryPrepared = false,
+    expectedSourceHash?: string,
   ) {
     if (this.config.get('FILE_INTEGRATIONS_REMOTE_WRITE_ENABLED', 'false') !== 'true') {
       throw new Error('Remote replacement is disabled in this environment');
@@ -807,12 +938,14 @@ export class FileIntegrationProcessor extends WorkerHost {
     const backupDirectory = posix.join(rootPath, '.tequila-backup', executionId);
     const backupPath = posix.join(backupDirectory, fileName);
     const temporaryPath = posix.join(rootPath, `.${fileName}.${executionId}.tmp`);
-    try {
-      await this.withSftpTimeout(client, client.mkdir(backupDirectory, true), `creation of ${backupDirectory}`);
-    } catch (error) {
-      // Parallel workers can race while creating the shared execution backup directory.
-      const existing = await this.withSftpTimeout(client, client.exists(backupDirectory), `verification of ${backupDirectory}`);
-      if (existing !== 'd') throw error;
+    if (!backupDirectoryPrepared) {
+      try {
+        await this.withSftpTimeout(client, client.mkdir(backupDirectory, true), `creation of ${backupDirectory}`);
+      } catch (error) {
+        // Parallel workers can race while creating the shared execution backup directory.
+        const existing = await this.withSftpTimeout(client, client.exists(backupDirectory), `verification of ${backupDirectory}`);
+        if (existing !== 'd') throw error;
+      }
     }
     await this.withSftpTimeout(client, client.put(filtered, temporaryPath), `upload of ${fileName}`);
     const verification = await this.withSftpTimeout(
@@ -826,6 +959,20 @@ export class FileIntegrationProcessor extends WorkerHost {
       throw new Error('Remote temporary file verification failed; original file was not changed');
     }
     await this.ensureActive(executionId);
+    if (expectedSourceHash !== undefined) {
+      // Read the full source after uploading and verifying the temporary output.
+      // A provider update during either transfer must not be replaced by stale stock.
+      try {
+        const currentValue = await this.withSftpTimeout(client, client.get(remotePath), `freshness check of ${fileName}`);
+        const currentBuffer = Buffer.isBuffer(currentValue) ? currentValue : Buffer.from(String(currentValue));
+        if (this.sha256(currentBuffer) !== expectedSourceHash) {
+          throw new Error('Source changed during stock processing; retry with its latest version');
+        }
+      } catch (error) {
+        await this.withSftpTimeout(client, client.delete(temporaryPath), `cleanup of ${fileName}`).catch(() => false);
+        throw error;
+      }
+    }
     // Do not interrupt the two renames: once the original moves to backup this
     // critical section must either finish the replacement or restore it.
     await client.rename(remotePath, backupPath);

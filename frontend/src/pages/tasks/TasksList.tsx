@@ -1,6 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import Topbar from '../../components/layout/Topbar';
 import Modal from '../../components/ui/Modal';
 import Paginator from '../../components/ui/Paginator';
@@ -24,6 +24,8 @@ const SearchIcon = () => (
 
 export default function TasksList() {
   const nav = useNavigate();
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const qc = useQueryClient();
   const { account } = useAuth();
   const t = useT();
@@ -34,17 +36,45 @@ export default function TasksList() {
   const canReassign = account?.roles.some(role => role === 'admin' || role === 'super_admin') ?? false;
   const canCreate = hasPermission(account, 'tasks.create') && !account?.roles.includes('director');
   const sectionFilterStorageKey = account ? `tequila.tasks.section-filter.${account.id}` : null;
-  const [q, setQ] = useState('');
-  const [dq, setDq] = useState('');
-  const [page, setPage] = useState(1);
-  const [statusF, setStatusF] = useState<TaskStatus | ''>('');
-  const [brandF, setBrandF] = useState('');
-  const [countryF, setCountryF] = useState<Country | ''>('');
-  const [taskTypeF, setTaskTypeF] = useState('');
-  const [priorityF, setPriorityF] = useState<Task['priority'] | ''>('');
-  const [sectionF, setSectionF] = useState(() => (
-    sectionFilterStorageKey ? localStorage.getItem(sectionFilterStorageKey) ?? '' : ''
-  ));
+  const urlQuery = searchParams.get('q') ?? '';
+  const [q, setQ] = useState(urlQuery);
+  const dq = urlQuery.trim();
+  const parsedPage = Number.parseInt(searchParams.get('page') ?? '1', 10);
+  const page = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+  const requestedStatus = searchParams.get('status') ?? '';
+  const statusF = ['scheduled', 'pending', 'assigned', 'in_progress', 'blocked', 'failed', 'done'].includes(requestedStatus)
+    ? requestedStatus as TaskStatus : '';
+  const brandF = searchParams.get('brandId') ?? '';
+  const countryF = (searchParams.get('country') ?? '') as Country | '';
+  const taskTypeF = searchParams.get('taskTypeId') ?? '';
+  const requestedPriority = searchParams.get('priority') ?? '';
+  const priorityF = ['low', 'normal', 'high', 'urgent'].includes(requestedPriority)
+    ? requestedPriority as Task['priority'] : '';
+  const sectionF = searchParams.get('sectionId') ?? '';
+  const assignedToF = searchParams.get('assignedToId') ?? '';
+  const createdByF = searchParams.get('createdById') ?? '';
+  const updateFilters = useCallback((updates: Record<string, string | null>) => {
+    setSearchParams(current => {
+      const next = new URLSearchParams(current);
+      Object.entries(updates).forEach(([key, value]) => {
+        if (value) next.set(key, value); else next.delete(key);
+      });
+      next.delete('page');
+      return next;
+    }, { replace: true });
+  }, [setSearchParams]);
+  const setPage = (value: number) => setSearchParams(current => {
+    const next = new URLSearchParams(current);
+    if (value > 1) next.set('page', String(value)); else next.delete('page');
+    return next;
+  });
+  const setStatusF = (value: string) => updateFilters({ status: value });
+  const setBrandF = (value: string) => updateFilters({ brandId: value });
+  const setCountryF = (value: string) => updateFilters({ country: value });
+  const setTaskTypeF = (value: string) => updateFilters({ taskTypeId: value });
+  const setPriorityF = (value: string) => updateFilters({ priority: value });
+  const setSectionF = (value: string) => updateFilters({ sectionId: value });
+  const taskListHref = `${location.pathname}${location.search}`;
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkBpoId, setBulkBpoId] = useState('');
@@ -62,10 +92,17 @@ export default function TasksList() {
     { value: 'done', labelKey: 'pages.tasksList.statusDone' },
   ];
 
+  useEffect(() => { setQ(urlQuery); }, [urlQuery]);
   useEffect(() => {
-    const timer = setTimeout(() => { setDq(q); setPage(1); }, 300);
-    return () => clearTimeout(timer);
-  }, [q]);
+    if (q.trim() === urlQuery) return;
+    const timer = window.setTimeout(() => updateFilters({ q: q.trim() }), 300);
+    return () => window.clearTimeout(timer);
+  }, [q, urlQuery, updateFilters]);
+  useEffect(() => {
+    if (!sectionFilterStorageKey || sectionF) return;
+    const storedSection = localStorage.getItem(sectionFilterStorageKey);
+    if (storedSection) updateFilters({ sectionId: storedSection });
+  }, [sectionFilterStorageKey, sectionF, updateFilters]);
 
   const { data: filterOptions } = useQuery({
     queryKey: ['tasks', 'filter-options'],
@@ -75,6 +112,8 @@ export default function TasksList() {
   const brands = filterOptions?.brands ?? [];
   const countries = filterOptions?.countries ?? [];
   const taskTypes = filterOptions?.taskTypes ?? [];
+  const assignees = filterOptions?.assignees ?? [];
+  const creators = filterOptions?.creators ?? [];
   const activeSectionF = !filterOptions || !sectionF || sections.some(section => section.id === sectionF)
     ? sectionF
     : '';
@@ -94,6 +133,8 @@ export default function TasksList() {
     ...(countryF && { country: countryF }),
     ...(taskTypeF && { taskTypeId: taskTypeF }),
     ...(priorityF && { priority: priorityF }),
+    ...(assignedToF && { assignedToId: assignedToF }),
+    ...(createdByF && { createdById: createdByF }),
   };
 
   const { data: result, isLoading } = useQuery<Paginated<Task>>({
@@ -158,20 +199,13 @@ export default function TasksList() {
     else eligibleVisibleIds.forEach(id => next.add(id));
     return next;
   });
-  const activeFilterCount = [q.trim(), statusF, activeSectionF, brandF, countryF, taskTypeF, priorityF].filter(Boolean).length;
+  const activeFilterCount = [q.trim(), statusF, activeSectionF, brandF, countryF, taskTypeF, priorityF, assignedToF, createdByF].filter(Boolean).length;
   const resultStart = total === 0 ? 0 : ((page - 1) * LIMIT) + 1;
   const resultEnd = Math.min(page * LIMIT, total);
   const clearFilters = () => {
     setQ('');
-    setDq('');
-    setStatusF('');
-    setBrandF('');
-    setCountryF('');
-    setTaskTypeF('');
-    setPriorityF('');
-    setSectionF('');
-    setPage(1);
     if (sectionFilterStorageKey) localStorage.removeItem(sectionFilterStorageKey);
+    setSearchParams(new URLSearchParams(), { replace: true });
   };
 
   return (
@@ -228,7 +262,7 @@ export default function TasksList() {
                 options={sections.map(section => ({ value: section.id, label: section.name }))}
                 onChange={value => {
                   setSectionF(value);
-                  setPage(1);
+
                   if (sectionFilterStorageKey) {
                     if (value) localStorage.setItem(sectionFilterStorageKey, value);
                     else localStorage.removeItem(sectionFilterStorageKey);
@@ -253,7 +287,7 @@ export default function TasksList() {
                 }))}
                 onChange={brandId => {
                   setBrandF(brandId);
-                  setPage(1);
+
                 }}
                 placeholder={t('pages.tasksList.typeToFindBrand')}
                 searchPlaceholder={t('pages.tasksList.typeToFindBrand')}
@@ -273,7 +307,7 @@ export default function TasksList() {
                 }))}
                 onChange={value => {
                   setCountryF(value as Country | '');
-                  setPage(1);
+
                 }}
                 placeholder={t('pages.tasksList.countryAll')}
                 searchPlaceholder={t('pages.tasksList.countryAll')}
@@ -294,7 +328,7 @@ export default function TasksList() {
                 }))}
                 onChange={value => {
                   setTaskTypeF(value);
-                  setPage(1);
+
                 }}
                 placeholder={t('pages.tasksList.taskTypeAll')}
                 searchPlaceholder={t('pages.tasksList.taskTypeAll')}
@@ -302,6 +336,22 @@ export default function TasksList() {
                 ariaLabel={t('pages.tasksList.taskTypeFilter')}
               />
             </div>
+            {[
+              { key: 'assignedToId', label: 'assignedToFilter', placeholder: 'assignedToAll', value: assignedToF, people: assignees },
+              { key: 'createdById', label: 'createdByFilter', placeholder: 'createdByAll', value: createdByF, people: creators },
+            ].map(filter => <div className="tasks-filter-field" key={filter.key}>
+              <span>{t(`pages.tasksList.${filter.label}`)}</span>
+              <SearchableSelect
+                {...searchableSelectCopy}
+                value={filter.value}
+                options={filter.people.map(person => ({ value: person.id, label: person.name, description: person.email, keywords: person.email }))}
+                onChange={value => updateFilters({ [filter.key]: value })}
+                placeholder={t(`pages.tasksList.${filter.placeholder}`)}
+                searchPlaceholder={t(`pages.tasksList.${filter.placeholder}`)}
+                emptyMessage={t('pages.tasksList.noFilterOptions')}
+                ariaLabel={t(`pages.tasksList.${filter.label}`)}
+              />
+            </div>)}
             <div className="tasks-filter-field">
               <span>{t('taskTiming.priorityFilter')}</span>
               <SearchableSelect
@@ -311,7 +361,7 @@ export default function TasksList() {
                   value: level,
                   label: t(`taskTiming.priority.${level}`),
                 }))}
-                onChange={value => { setPriorityF(value as Task['priority'] | ''); setPage(1); }}
+                onChange={value => { setPriorityF(value as Task['priority'] | ''); }}
                 placeholder={t('taskTiming.allPriorities')}
                 searchPlaceholder={t('taskTiming.allPriorities')}
                 emptyMessage={t('pages.tasksList.noFilterOptions')}
@@ -325,7 +375,7 @@ export default function TasksList() {
             <div>
             {STATUSES.map(s => (
               <button key={s.value} type="button" aria-pressed={statusF === s.value} className={`tasks-status-chip${statusF === s.value ? ' is-active' : ''}`}
-                onClick={() => { setStatusF(s.value as TaskStatus | ''); setPage(1); }}>
+                onClick={() => { setStatusF(s.value as TaskStatus | ''); }}>
                 {t(s.labelKey)}
               </button>
             ))}
@@ -395,7 +445,7 @@ export default function TasksList() {
               {tasks.map(tk => (
                 <tr
                   key={tk.id}
-                  onClick={() => nav(`/tasks/${tk.id}`)}
+                  onClick={() => nav(`/tasks/${tk.id}`, { state: { taskListHref } })}
                 >
                   {canReassign && <td onClick={event => event.stopPropagation()}>
                     <input
@@ -407,7 +457,7 @@ export default function TasksList() {
                     />
                   </td>}
                   <td className="tasks-brand-cell">
-                    <Link className="tasks-primary-link" to={`/tasks/${tk.id}`} onClick={event => event.stopPropagation()}>
+                    <Link className="tasks-primary-link" to={`/tasks/${tk.id}`} state={{ taskListHref }} onClick={event => event.stopPropagation()}>
                       <strong>{tk.brand?.brandName ?? '—'}</strong>
                       {tk.brand?.brandId && <small>{tk.brand.brandId} · {tk.brand.country}</small>}
                     </Link>

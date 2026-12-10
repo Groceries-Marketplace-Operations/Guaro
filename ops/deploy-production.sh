@@ -28,6 +28,7 @@ caddy_on_standby=false
 caddy_reload_attempted=false
 standby_backend_started=false
 standby_frontend_started=false
+primary_drain_started_at=""
 
 cleanup_artifacts() {
   if [ -n "$backup_tmp" ]; then
@@ -92,9 +93,49 @@ start_standby_routes() {
   test "$(grep -o 'guaro-backend-1:3000' "$caddy_config" | wc -l)" -ge 1
   test "$(grep -o 'guaro-frontend-1:80' "$caddy_config" | wc -l)" -ge 1
 
+  # The standby uses the previous image, which may not understand new role flags.
+  # Patch only this disposable process before Nest starts. Queue producers remain
+  # active; the primary consumes forwarding jobs. Order confirmation is HTTP-direct.
+  # Do not let standby workers claim jobs that primary startup recovery could reset.
+  standby_bootstrap="$(cat <<'STANDBY_NODE'
+require("reflect-metadata");
+const fs = require("fs");
+function skipHook(modulePath, exportName, hook = "onModuleInit", optional = false) {
+  if (optional && !fs.existsSync(modulePath + ".js")) return;
+  const Type = require(modulePath)[exportName];
+  if (!Type || typeof Type.prototype[hook] !== "function") {
+    throw new Error("Unsafe standby: missing startup hook " + exportName + "." + hook);
+  }
+  Type.prototype[hook] = async function () {};
+}
+skipHook("@nestjs/bullmq/dist/bull.registrar", "BullRegistrar");
+for (const [file, name] of [
+  ["file-integrations/file-integration.scheduler", "FileIntegrationScheduler"],
+  ["file-integrations/didi-store-binding-executions.service", "DidiStoreBindingExecutionsService"],
+  ["file-integrations/massive-rtbo.service", "MassiveRtboService"],
+  ["file-integrations/menu-copy.service", "MenuCopyService"],
+  ["file-integrations/offer-menu-upload.scheduler", "OfferMenuUploadScheduler"],
+  ["file-integrations/targeted-menu.scheduler", "TargetedMenuScheduler"],
+  ["file-integrations/upc-activity-price.scheduler", "UpcActivityPriceScheduler"],
+  ["integrations/auto-fetch.service", "AutoFetchService"],
+  ["integrations/auto-open-recovery.service", "AutoOpenRecoveryService"],
+  ["application-shop-inventory/application-shop-inventory.service", "ApplicationShopInventoryService"],
+  ["didi-order-webhooks/didi-order-forwarding.service", "DidiOrderForwardingService"],
+]) skipHook("./dist/" + file, name);
+skipHook("./dist/task-types/task-type-release-activation.service", "TaskTypeReleaseActivationService", "onApplicationBootstrap", true);
+// This processor is introduced by this release; older images do not contain it.
+skipHook("./dist/file-integrations/menu-reupload.processor", "MenuReuploadProcessor", "onModuleInit", true);
+if (process.env.GUARO_STANDBY_PREFLIGHT === "true") {
+  console.log("Standby startup guards verified; application was not started");
+} else {
+  require("./dist/main");
+}
+STANDBY_NODE
+)"
   docker compose -f docker-compose.prod.yml --env-file .env.prod run -d \
     --no-deps --name guaro-backend-standby \
-    -e SCHEDULED_JOBS_ENABLED=false -e TASK_DEADLINES_ENABLED=false backend
+    -e SCHEDULED_JOBS_ENABLED=false -e TASK_DEADLINES_ENABLED=false \
+    -e FILE_INTEGRATIONS_RECOVERY_ENABLED=false backend node -e "$standby_bootstrap"
   standby_backend_started=true
   for attempt in $(seq 1 24); do
     if docker exec guaro-backend-standby node -e \
@@ -129,7 +170,22 @@ start_standby_routes() {
   caddy_reload_attempted=true
   docker exec grocerytools-caddy-1 caddy reload --config /etc/caddy/Caddyfile
   caddy_on_standby=true
+  primary_drain_started_at="$(date +%s)"
   echo 'Guaro traffic is on healthy standby containers during the service switch'
+}
+
+drain_primary_acceptance() {
+  test "$caddy_on_standby" = "true"
+  test -n "$primary_drain_started_at"
+  # The acceptance deadline is 190 seconds. Allow 30 additional seconds for
+  # persistence, overlapping this wait with image loading/migrations when possible.
+  elapsed="$(( $(date +%s) - primary_drain_started_at ))"
+  if [ "$elapsed" -lt 0 ]; then elapsed=0; fi
+  if [ "$elapsed" -lt 220 ]; then
+    remaining="$((220 - elapsed))"
+    echo "Draining primary in-flight order acceptance for $remaining seconds; standby receives new orders"
+    sleep "$remaining"
+  fi
 }
 
 restore_primary_routes() {
@@ -492,6 +548,7 @@ if [ -n "$paused_queues" ]; then
         }
       })().catch(error => { console.error(error); process.exit(1); });'
 fi
+drain_primary_acceptance
 services_switched=true
 docker compose -f docker-compose.prod.yml --env-file .env.prod up -d \
   --no-build --no-deps backend frontend

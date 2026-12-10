@@ -1,5 +1,5 @@
 import { useRef, useState, type ChangeEvent } from 'react';
-import { useParams } from 'react-router-dom';
+import { useLocation, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Topbar from '../../components/layout/Topbar';
 import Modal from '../../components/ui/Modal';
@@ -166,6 +166,12 @@ function exportFilename(contentDisposition: string | undefined, fallback: string
   }
 }
 
+function safeTaskListHref(value: unknown): string {
+  return typeof value === 'string' && (value === '/tasks' || value.startsWith('/tasks?'))
+    ? value
+    : '/tasks';
+}
+
 function pipeClass(status: StepStatus, isCurrent: boolean): string {
   if (status === 'done') return 'ps-done';
   if (status === 'failed') return 'ps-failed';
@@ -176,6 +182,10 @@ function pipeClass(status: StepStatus, isCurrent: boolean): string {
 
 export default function TaskDetail() {
   const { id } = useParams<{ id: string }>();
+  const location = useLocation();
+  const taskListHref = safeTaskListHref(
+    (location.state as { taskListHref?: unknown } | null)?.taskListHref,
+  );
   const qc = useQueryClient();
   const { account } = useAuth();
   const t = useT();
@@ -527,14 +537,14 @@ export default function TaskDetail() {
 
   if (isLoading) return (
     <>
-      <Topbar breadcrumb={[{ label: t('nav.tasks'), href: '/tasks' }, { label: t('pages.taskDetail.loading') }]} />
+      <Topbar breadcrumb={[{ label: t('nav.tasks'), href: taskListHref }, { label: t('pages.taskDetail.loading') }]} />
       <main className="main-content"><p className="text-muted">{t('pages.taskDetail.loading')}</p></main>
     </>
   );
 
   if (isError || !task) return (
     <>
-      <Topbar breadcrumb={[{ label: t('nav.tasks'), href: '/tasks' }, { label: t('pages.taskDetail.notFound') }]} />
+      <Topbar breadcrumb={[{ label: t('nav.tasks'), href: taskListHref }, { label: t('pages.taskDetail.notFound') }]} />
       <main className="main-content">
         <div className="empty-state" style={{ marginTop: 64 }}>
           <p style={{ fontWeight: 600, marginBottom: 8 }}>{t('pages.taskDetail.notFound')}</p>
@@ -554,7 +564,7 @@ export default function TaskDetail() {
 
   return (
     <>
-      <Topbar breadcrumb={[{ label: t('nav.tasks'), href: '/tasks' }, { label: `${task.taskType?.name ?? 'Task'} — ${task.brand?.brandName ?? ''}` }]} />
+      <Topbar breadcrumb={[{ label: t('nav.tasks'), href: taskListHref }, { label: `${task.taskType?.name ?? 'Task'} — ${task.brand?.brandName ?? ''}` }]} />
       <main className="main-content">
         <div className="page-header">
           <div className="page-header-info">

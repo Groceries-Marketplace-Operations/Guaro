@@ -7,6 +7,7 @@ import { menuCopyApi } from '../../api';
 import type { MenuCopyExecution } from '../../types';
 import ApplicationSearchField from './ApplicationSearchField';
 import BrandSearchField from './BrandSearchField';
+import MenuReuploadSection from './MenuReuploadSection';
 
 interface FormState {
   sourceApplicationId: string;
@@ -158,6 +159,7 @@ export default function CrossAppMenuCopySection() {
   };
 
   return <section style={{ marginBottom: 22 }}>
+    <MenuReuploadSection />
     <div className="card" style={{ padding: 18, marginBottom: 14 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, alignItems: 'center' }}>
         <div>

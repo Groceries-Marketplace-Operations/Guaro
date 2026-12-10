@@ -273,6 +273,7 @@ enum FileIntegrationKind {
   price_filter
   store_file_splitter
   daily_status_activation
+  stock_transform
 }
 
 enum PromotionApiMode {
@@ -460,6 +461,13 @@ model Account {
 
   @@index([sectionId])
   @@map("account")
+
+  responsibleFileIntegrationRules            FileIntegrationRule[]                @relation("FileIntegrationRuleResponsible")
+  changedFileIntegrationRules                FileIntegrationRule[]                @relation("FileIntegrationRuleChanger")
+  responsibleStockControlRules               StockControlItemRule[]               @relation("StockControlResponsible")
+  createdStockControlRules                   StockControlItemRule[]               @relation("StockControlCreator")
+  updatedStockControlRules                   StockControlItemRule[]               @relation("StockControlUpdater")
+  createdMenuReuploadBatches                 MenuReuploadBatch[]                 @relation("MenuReuploadCreator")
 }
 
 // ---------------------- Templates (admin config) ---------------------------
@@ -790,6 +798,8 @@ model Application {
 
   @@unique([id, country]) // target of composite FK (see constraints.sql)
   @@map("application")
+
+  menuReuploadBatches        MenuReuploadBatch[]
 }
 
 model ApplicationShopInventory {
@@ -926,6 +936,8 @@ model Brand {
   @@index([ownerId])
   @@index([applicationId])
   @@map("brand")
+
+  menuReuploadBatches         MenuReuploadBatch[]
 }
 
 model CompletionRateOrder {
@@ -1810,6 +1822,18 @@ model FileIntegrationRule {
   @@index([kind, active, nextRunAt])
   @@index([sftpApplicationId])
   @@map("file_integration_rule")
+
+  stockRunTimes          String[]            @default([]) @map("stock_run_times")
+  stockColumn            Int?                @map("stock_column")
+  stockRules             Json?               @map("stock_rules")
+  stockTargets           Json?               @map("stock_targets")
+  includedShopIds        String[]            @default([]) @map("included_shop_ids")
+  includedAppShopIds     String[]            @default([]) @map("included_app_shop_ids")
+  responsibleId          String?             @map("responsible_id") @db.Uuid
+  lastConfigChangedById  String?             @map("last_config_changed_by") @db.Uuid
+  lastConfigChangedAt    DateTime?           @map("last_config_changed_at") @db.Timestamptz
+  responsible     Account?                   @relation("FileIntegrationRuleResponsible", fields: [responsibleId], references: [id], onDelete: SetNull)
+  lastConfigChangedBy Account?               @relation("FileIntegrationRuleChanger", fields: [lastConfigChangedById], references: [id], onDelete: SetNull)
 }
 
 model FileIntegrationFileState {
@@ -1834,6 +1858,9 @@ model FileIntegrationFileState {
   @@index([ruleId, status, sourceModifiedAt])
   @@index([ruleId, lastSeenAt])
   @@map("file_integration_file_state")
+
+  stockFingerprint String?   @map("stock_fingerprint")
+  stockOutputValues Json?     @map("stock_output_values")
 }
 
 model FileIntegrationExecution {
@@ -2969,4 +2996,85 @@ model Invitation {
 
   @@index([sectionId])
   @@map("invitation")
+}
+
+
+model StockControlItemRule {
+  id            String    @id @default(uuid()) @db.Uuid
+  groupId       String    @default(dbgenerated("gen_random_uuid()")) @map("group_id") @db.Uuid
+  appShopId     String    @map("app_shop_id")
+  upc           String
+  conditions    Json
+  active        Boolean   @default(true)
+  responsibleId String?   @map("responsible_id") @db.Uuid
+  createdById   String?   @map("created_by") @db.Uuid
+  updatedById   String?   @map("updated_by") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+  deletedAt     DateTime? @map("deleted_at") @db.Timestamptz
+
+  responsible Account? @relation("StockControlResponsible", fields: [responsibleId], references: [id], onDelete: SetNull)
+  createdBy   Account? @relation("StockControlCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedBy   Account? @relation("StockControlUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@unique([appShopId, upc])
+  @@index([groupId, deletedAt])
+  @@index([active, deletedAt])
+  @@index([updatedAt])
+  @@map("stock_control_item_rule")
+}
+
+
+model MenuReuploadBatch {
+  id              String         @id @default(uuid()) @db.Uuid
+  brandId         String         @map("brand_id") @db.Uuid
+  applicationId   String         @map("application_id") @db.Uuid
+  mode            String
+  status          AutoOpenStatus @default(pending)
+  phase           String         @default("queued")
+  totalShops      Int            @map("total_shops")
+  submittedShops  Int            @default(0) @map("submitted_shops")
+  checkedShops    Int            @default(0) @map("checked_shops")
+  doneShops       Int            @default(0) @map("done_shops")
+  partialShops    Int            @default(0) @map("partial_shops")
+  failedShops     Int            @default(0) @map("failed_shops")
+  cancelRequested Boolean        @default(false) @map("cancel_requested")
+  errorMessage    String?        @map("error_message") @db.Text
+  createdById     String?        @map("created_by_id") @db.Uuid
+  startedAt       DateTime?      @map("started_at") @db.Timestamptz
+  finishedAt      DateTime?      @map("finished_at") @db.Timestamptz
+  createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz
+  brand           Brand          @relation(fields: [brandId], references: [id], onDelete: Restrict)
+  application     Application    @relation(fields: [applicationId], references: [id], onDelete: Restrict)
+  createdBy       Account?       @relation("MenuReuploadCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  shops           MenuReuploadShop[]
+
+  @@index([applicationId, status])
+  @@index([createdAt])
+  @@map("menu_reupload_batch")
+}
+
+
+model MenuReuploadShop {
+  id                 String            @id @default(uuid()) @db.Uuid
+  batchId            String            @map("batch_id") @db.Uuid
+  shopId             String            @map("shop_id")
+  appShopId          String            @map("app_shop_id")
+  status             String            @default("pending")
+  exportTaskId       String?           @map("export_task_id")
+  uploadTaskId       String?           @map("upload_task_id")
+  itemCount          Int               @default(0) @map("item_count")
+  categoryCount      Int               @default(0) @map("category_count")
+  acceptedCount      Int               @default(0) @map("accepted_count")
+  issueCount         Int               @default(0) @map("issue_count")
+  issueSamples       Json?             @map("issue_samples")
+  originalPath       String?           @map("original_path")
+  errorMessage       String?           @map("error_message") @db.Text
+  startedAt          DateTime?         @map("started_at") @db.Timestamptz
+  finishedAt         DateTime?         @map("finished_at") @db.Timestamptz
+  batch              MenuReuploadBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+
+  @@unique([batchId, shopId])
+  @@index([batchId, status])
+  @@map("menu_reupload_shop")
 }

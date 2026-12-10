@@ -272,6 +272,55 @@ export class DidiStoreBindingExecutionProcessor extends WorkerHost {
     applicationSnapshotFingerprint: string,
   ) {
     let consecutivePreSubmitFailures = 0;
+    const unresolved = await this.prisma.didiStoreBindingExecutionItem.findMany({
+      where: {
+        executionId,
+        status: DidiStoreBindingItemStatus.pending,
+        remotePageNo: null,
+      },
+      orderBy: { ordinal: 'asc' },
+    });
+    if (unresolved.length) {
+      const discovery = await this.bindings.discoverDurableUnbindPages(
+        applicationId,
+        unresolved.map(item => ({ shopId: item.shopId, appShopId: item.appShopId })),
+        environment,
+        applicationSnapshotFingerprint,
+        async (pageNo, totalPages) => {
+          await this.prisma.didiStoreBindingExecution.update({
+            where: { id: executionId },
+            data: { currentBatch: pageNo, totalBatches: totalPages, currentShopId: unresolved[0].shopId },
+          });
+        },
+      );
+      const itemByShopId = new Map(unresolved.map(item => [item.shopId, item]));
+      for (const failure of discovery.failures) {
+        const item = itemByShopId.get(failure.shopId!);
+        if (item) await this.markItems([item.id], DidiStoreBindingItemStatus.pending, 'failed', failure.reason);
+      }
+      const byPage = new Map<number, string[]>();
+      for (const shop of discovery.resolved) {
+        const ids = byPage.get(shop.remotePageNo) ?? [];
+        ids.push(shop.shopId);
+        byPage.set(shop.remotePageNo, ids);
+      }
+      for (const [pageNo, shopIds] of byPage) {
+        await this.prisma.didiStoreBindingExecutionItem.updateMany({
+          where: {
+            executionId,
+            status: DidiStoreBindingItemStatus.pending,
+            remotePageNo: null,
+            shopId: { in: shopIds },
+          },
+          data: { remotePageNo: pageNo },
+        });
+      }
+      await this.prisma.didiStoreBindingExecution.update({
+        where: { id: executionId },
+        data: { currentBatch: null, currentShopId: null },
+      });
+      await this.executions.recalculate(executionId);
+    }
     const pageRows = await this.prisma.didiStoreBindingExecutionItem.findMany({
       // Keep the complete original page sequence so currentBatch does not reset
       // to 1 when a worker resumes after higher pages were already processed.
@@ -284,6 +333,10 @@ export class DidiStoreBindingExecutionProcessor extends WorkerHost {
       .map(row => row.remotePageNo)
       .filter((page): page is number => typeof page === 'number')
       .sort((left, right) => right - left);
+    await this.prisma.didiStoreBindingExecution.update({
+      where: { id: executionId },
+      data: { totalBatches: pages.length },
+    });
 
     for (let pageIndex = 0; pageIndex < pages.length; pageIndex += 1) {
       if (await this.cancelIfRequested(executionId)) return;

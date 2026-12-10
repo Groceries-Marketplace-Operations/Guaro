@@ -9,6 +9,7 @@ test('task filter brands are derived from the viewer task scope', async () => {
   let brandQuery: Record<string, unknown> | undefined;
   let formCountryQuery: Record<string, unknown> | undefined;
   const prisma = {
+    account: { findMany: async () => [] },
     section: {
       findMany: async () => [{ id: 'section-1', name: 'Operations', order: 1 }],
     },
@@ -93,6 +94,7 @@ test('task filter options return empty scoped collections when the viewer has no
   let brandQuery: Record<string, unknown> | undefined;
   let formCountryQuery: Record<string, unknown> | undefined;
   const prisma = {
+    account: { findMany: async () => [] },
     section: { findMany: async () => [] },
     taskType: {
       findMany: async (args: Record<string, unknown>) => {
@@ -124,7 +126,7 @@ test('task filter options return empty scoped collections when the viewer has no
 
   const result = await service.filterOptions([AccountRole.user], 'account-1', null);
 
-  assert.deepEqual(result, { sections: [], brands: [], taskTypes: [], countries: [] });
+  assert.deepEqual(result, { sections: [], brands: [], taskTypes: [], countries: [], assignees: [], creators: [] });
   assert.deepEqual(taskTypeQuery?.where, { tasks: { some: taskScope } });
   assert.deepEqual(brandQuery?.where, { tasks: { some: taskScope } });
   assert.deepEqual(formCountryQuery?.where, {
@@ -138,6 +140,7 @@ test('task shop options are bounded and search all supported store identifiers',
   let listQuery: Record<string, unknown> | undefined;
   let countQuery: Record<string, unknown> | undefined;
   const prisma = {
+    account: { findMany: async () => [] },
     shop: {
       findMany: async (args: Record<string, unknown>) => {
         listQuery = args;

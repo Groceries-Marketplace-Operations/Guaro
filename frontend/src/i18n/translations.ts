@@ -3,6 +3,11 @@ import { enTaskTiming, esTaskTiming } from './taskTiming';
 
 export const translations: Record<'en' | 'es' | 'zh-CN', Record<string, string>> = {
   en: {
+    'nav.promoManager': 'Promotion Manager',
+    'pages.tasksList.assignedToFilter': 'Assigned person',
+    'pages.tasksList.assignedToAll': 'Search assigned person…',
+    'pages.tasksList.createdByFilter': 'Created by',
+    'pages.tasksList.createdByAll': 'Search creator…',
     ...enTaskTiming,
     // ── Common ──────────────────────────────────────────────────────────────
     'common.save': 'Save',
@@ -1213,6 +1218,11 @@ export const translations: Record<'en' | 'es' | 'zh-CN', Record<string, string>>
   },
 
   es: {
+    'nav.promoManager': 'Gestor de promociones',
+    'pages.tasksList.assignedToFilter': 'Persona asignada',
+    'pages.tasksList.assignedToAll': 'Buscar persona asignada…',
+    'pages.tasksList.createdByFilter': 'Creada por',
+    'pages.tasksList.createdByAll': 'Buscar creador…',
     ...esTaskTiming,
     // ── Common ──────────────────────────────────────────────────────────────
     'common.save': 'Guardar',

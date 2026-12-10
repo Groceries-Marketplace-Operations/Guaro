@@ -45,6 +45,9 @@ import SftpApiPage from './pages/integrations/SftpApiPage';
 import SftpApiProductsPage from './pages/integrations/SftpApiProductsPage';
 import CompletionRatePage from './pages/integrations/CompletionRatePage';
 import AppShopInventoryPage from './pages/admin/AppShopInventoryPage';
+import StockControlPage from './pages/integrations/StockControlPage';
+import SftpDictionaryPage from './pages/integrations/SftpDictionaryPage';
+import PromoManagerPage from './pages/integrations/PromoManagerPage';
 
 const qc = new QueryClient({ defaultOptions: { queries: { retry: 1, staleTime: 30_000 } } });
 
@@ -117,6 +120,9 @@ export default function App() {
               <Route path="integrations/sftp-api/:id" element={protectedPage('integrations.sftp_api', <SftpApiPage />)} />
               <Route path="integrations/custom" element={protectedPage('integrations.custom', <FileIntegrationsPage kind="price_filter" />)} />
               <Route path="integrations/sftp-processing" element={<AdminOnly>{protectedPage('integrations.sftp_processing', <FileIntegrationsPage kind="price_filter" standaloneSftp />)}</AdminOnly>} />
+              <Route path="integrations/stock-control" element={<AdminOnly>{protectedPage('integrations.sftp_processing', <StockControlPage />)}</AdminOnly>} />
+              <Route path="integrations/sftp-dictionary" element={<AdminOnly>{protectedPage('integrations.sftp_processing', <SftpDictionaryPage />)}</AdminOnly>} />
+              <Route path="integrations/promo-manager" element={<AdminOnly>{protectedPage('integrations.promotion_api.execute', <PromoManagerPage />)}</AdminOnly>} />
               <Route path="integrations/promotion-api" element={protectedPage('integrations.promotion_api', <PromotionApiPage />)} />
               <Route path="integrations/store-onboarding" element={<StoreOnboardingPage />} />
               <Route path="integrations/store-onboarding/:id" element={<StoreOnboardingPage />} />

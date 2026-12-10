@@ -11,10 +11,12 @@ import { DidiStoreBindingExecutionsService } from './didi-store-binding-executio
 import {
   BindDidiStoresDto,
   CreateDidiStoreBindingExecutionDto,
+  CreateQuickUnbindStoresDto,
   GetDidiStoreBindingExecutionDto,
   ListDidiBoundStoresDto,
   ListDidiLocalStoresDto,
   ListDidiStoreBindingExecutionsDto,
+  QuickUnbindStoresDto,
   SelectDidiLocalStoresDto,
   UnbindDidiStoresDto,
 } from './dto/didi-store-binding.dto';
@@ -50,6 +52,18 @@ export class DidiStoreBindingsController {
   @Get('executions')
   executionsList(@Query() dto: ListDidiStoreBindingExecutionsDto) {
     return this.executions.list(dto);
+  }
+
+  @Post('quick-unbind/preview')
+  async quickUnbindPreview(@Body() dto: QuickUnbindStoresDto, @CurrentUser() user: JwtUser) {
+    const executePermissionAllowed = await this.permissionAccess.can(user, ['integrations.custom.execute']);
+    return this.service.previewQuickUnbind(dto.shopIds, user.roles, executePermissionAllowed);
+  }
+
+  @Post('quick-unbind')
+  @Permissions('integrations.custom.execute')
+  quickUnbind(@Body() dto: CreateQuickUnbindStoresDto, @CurrentUser() user: JwtUser) {
+    return this.executions.createQuickUnbind(dto, user.id, user.roles);
   }
 
   @Get('executions/:id')

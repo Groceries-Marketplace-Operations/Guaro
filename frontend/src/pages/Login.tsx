@@ -2,8 +2,12 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { authApi } from '../api';
-import { useT } from '../i18n';
+import { useLang, useT } from '../i18n';
+import type { Lang } from '../i18n';
 import ThemeSelector from '../components/ui/ThemeSelector';
+import TequilaScene from '../components/login/TequilaScene';
+import { loginCopy } from '../components/login/login-copy';
+import '../components/login/tequila-login.css';
 
 type DevAccount = {
   id: string;
@@ -14,8 +18,11 @@ type DevAccount = {
   permissions: string[];
 };
 
+const LOCAL_SUPER_ADMIN_EMAIL = 'local.superadmin@guaro.local';
+const localLoginEnabled = import.meta.env.DEV;
+
 const GoogleIcon = () => (
-  <svg width="18" height="18" viewBox="0 0 24 24">
+  <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
     <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
     <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
     <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z" fill="#FBBC05"/>
@@ -23,150 +30,66 @@ const GoogleIcon = () => (
   </svg>
 );
 
-type VoxelWorkerProps = {
-  className: string;
-  tool: 'monitor' | 'alert' | 'tablet' | 'calendar' | 'integration';
-  badge: string;
-};
-
-const VoxelOrangeWorker = ({ className, tool, badge }: VoxelWorkerProps) => (
-  <div className={`voxel-worker ${className}`} aria-hidden="true">
-    <span className="voxel-worker-shadow" />
-    <div className="voxel-orange-head">
-      <span className="voxel-orange-leaf" />
-      <span className="voxel-orange-eye eye-left" />
-      <span className="voxel-orange-eye eye-right" />
-      <span className="voxel-orange-smile" />
-    </div>
-    <div className="voxel-worker-body">
-      <span className="voxel-worker-vest" />
-      <span className="voxel-worker-badge">{badge}</span>
-      <span className="voxel-worker-arm arm-left" />
-      <span className="voxel-worker-arm arm-right" />
-      <span className="voxel-worker-leg leg-left" />
-      <span className="voxel-worker-leg leg-right" />
-      <span className={`voxel-worker-tool tool-${tool}`}>
-        {tool === 'monitor' && <><i /><i /><i /></>}
-        {tool === 'alert' && <><i /><i /><i /></>}
-        {tool === 'tablet' && <><i /><i /><i /></>}
-        {tool === 'calendar' && <><i /><i /><i /><i /></>}
-        {tool === 'integration' && <><i /><i /><i /><i /></>}
-      </span>
-    </div>
-  </div>
-);
-
-const VoxelMetricChart = () => (
-  <em className="metric-chart"><b /><b /><b /><b /><b /></em>
-);
-
-const VoxelOrangeWorld = () => (
-  <div className="voxel-orange-world" aria-hidden="true">
-    <div className="voxel-ceiling">
-      <span className="ceiling-light light-one" />
-      <span className="ceiling-light light-two" />
-      <span className="ceiling-light light-three" />
-    </div>
-
-    <div className="grocery-control-wall">
-      <div className="control-wall-title">
-        <span>GROCERY CONTROL CENTER</span>
-        <i /> LIVE
-      </div>
-      <div className="control-metric metric-completed"><i>✓</i><span>COMPLETED</span><strong>124</strong><VoxelMetricChart /></div>
-      <div className="control-metric metric-cancelled"><i>×</i><span>CANCELED</span><strong>07</strong><VoxelMetricChart /></div>
-      <div className="control-metric metric-emergency"><i>!</i><span>EMERGENCIES</span><strong>02</strong><VoxelMetricChart /></div>
-      <div className="control-metric metric-operations"><i>◆</i><span>OPERATIONS</span><strong>38</strong><VoxelMetricChart /></div>
-      <div className="control-metric metric-schedule"><i>◷</i><span>SCHEDULES</span><strong>09:00</strong><VoxelMetricChart /></div>
-      <div className="control-metric metric-integrations"><i>↔</i><span>INTEGRATIONS</span><strong>16</strong><VoxelMetricChart /></div>
-    </div>
-
-    <div className="grocery-aisle aisle-produce">
-      <span className="aisle-sign">GROCERY</span>
-      <span className="aisle-shelf shelf-top" />
-      <span className="aisle-shelf shelf-bottom" />
-      <span className="produce-bin produce-oranges"><i /><i /><i /><i /><i /><i /></span>
-      <span className="produce-bin produce-greens"><i /><i /><i /><i /><i /></span>
-      <span className="produce-bin produce-tomatoes"><i /><i /><i /><i /><i /></span>
-      <span className="produce-bin produce-bananas"><i /><i /><i /><i /></span>
-    </div>
-
-    <div className="grocery-cold-room">
-      <span className="cold-room-sign">CHILLED</span>
-      <span className="cold-room-door" />
-      <span className="cold-room-window" />
-      <span className="cold-room-snow snow-one">+</span>
-      <span className="cold-room-snow snow-two">+</span>
-      <span className="cold-room-snow snow-three">+</span>
-    </div>
-
-    <div className="voxel-floor floor-back" />
-
-    <div className="grocery-control-desk">
-      <span className="desk-monitor monitor-orders"><i /><VoxelMetricChart /><small>ORDERS</small></span>
-      <span className="desk-monitor monitor-alerts"><i /><VoxelMetricChart /><small>ALERTS</small></span>
-      <span className="desk-monitor monitor-integrations"><i /><VoxelMetricChart /><small>LINKS</small></span>
-      <span className="desk-monitor monitor-ops"><i /><VoxelMetricChart /><small>OPS</small></span>
-      <span className="desk-monitor monitor-hours"><i /><VoxelMetricChart /><small>SHIFTS</small></span>
-      <span className="desk-surface" />
-      <span className="desk-leg leg-one" />
-      <span className="desk-leg leg-two" />
-    </div>
-
-    <div className="voxel-floor floor-front" />
-
-    <VoxelOrangeWorker className="worker-orders" tool="monitor" badge="O" />
-    <VoxelOrangeWorker className="worker-emergency" tool="alert" badge="E" />
-    <VoxelOrangeWorker className="worker-integrations" tool="integration" badge="I" />
-    <VoxelOrangeWorker className="worker-operations" tool="tablet" badge="X" />
-    <VoxelOrangeWorker className="worker-schedule" tool="calendar" badge="H" />
-
-    <span className="voxel-ping ping-one">✓</span>
-    <span className="voxel-ping ping-two">!</span>
-    <span className="voxel-ping ping-three">◷</span>
-
-    <div className="grocery-world-caption">
-      <span>GROCERY CONTROL</span>
-      <strong>Orders, incidents, integrations and shifts in sync.</strong>
-    </div>
-  </div>
-);
-
 export default function Login() {
   const { account, loading, login } = useAuth();
   const nav = useNavigate();
   const t = useT();
+  const { lang, setLang } = useLang();
+  const copy = loginCopy[lang];
   const [devEmail, setDevEmail] = useState('');
   const [devAccounts, setDevAccounts] = useState<DevAccount[]>([]);
-  const [devAccountsLoading, setDevAccountsLoading] = useState(import.meta.env.DEV);
-  const [devError, setDevError] = useState('');
+  const [devAccountsLoading, setDevAccountsLoading] = useState(localLoginEnabled);
+  const [devError, setDevError] = useState<'users' | 'login' | ''>('');
   const [devLoading, setDevLoading] = useState(false);
+  const [googlePending, setGooglePending] = useState(false);
+  const [reducedMotion, setReducedMotion] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const [motionOverride, setMotionOverride] = useState<boolean | null>(null);
+  const [pageVisible, setPageVisible] = useState(() => !document.hidden);
+  const motionPaused = (motionOverride ?? reducedMotion) || !pageVisible;
+
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const syncMotion = () => { setReducedMotion(media.matches); setMotionOverride(null); };
+    const syncVisibility = () => setPageVisible(!document.hidden);
+    const resetGoogle = () => setGooglePending(false);
+    media.addEventListener('change', syncMotion);
+    document.addEventListener('visibilitychange', syncVisibility);
+    window.addEventListener('pageshow', resetGoogle);
+    return () => {
+      media.removeEventListener('change', syncMotion);
+      document.removeEventListener('visibilitychange', syncVisibility);
+      window.removeEventListener('pageshow', resetGoogle);
+    };
+  }, []);
 
   useEffect(() => {
     if (!loading && account) nav('/', { replace: true });
   }, [account, loading, nav]);
 
   useEffect(() => {
-    if (!import.meta.env.DEV) return;
+    if (!localLoginEnabled) return;
     authApi.devAccounts()
       .then(response => {
         const accounts = response.data as DevAccount[];
         setDevAccounts(accounts);
         const remembered = localStorage.getItem('dev-login-email');
-        const preferred = accounts.find(item => item.email === remembered)
+        const preferred = accounts.find(item => item.email === LOCAL_SUPER_ADMIN_EMAIL)
+          ?? accounts.find(item => item.email === remembered)
           ?? accounts.find(item => item.email === 'eduardolarazarrabal@didi-labs.com')
           ?? accounts[0];
         setDevEmail(preferred?.email ?? '');
       })
-      .catch(() => setDevError('No se pudo cargar la lista de usuarios locales.'))
+      .catch(() => setDevError('users'))
       .finally(() => setDevAccountsLoading(false));
   }, []);
 
   const googleLogin = () => {
+    setGooglePending(true);
     window.location.href = `${import.meta.env.VITE_API_URL ?? 'http://localhost:3000'}/auth/google`;
   };
 
   const localLogin = async () => {
+    if (devLoading || devAccountsLoading || !devEmail.trim()) return;
     setDevLoading(true);
     setDevError('');
     try {
@@ -179,7 +102,7 @@ export default function Login() {
       nav('/', { replace: true });
     } catch {
       localStorage.removeItem('token');
-      setDevError('No se pudo iniciar sesión con ese correo.');
+      setDevError('login');
     } finally {
       setDevLoading(false);
     }
@@ -193,81 +116,61 @@ export default function Login() {
   }, {});
 
   return (
-    <div className="login-page">
-      <div className="login-panel">
-        <div className="login-theme-control">
-          <ThemeSelector />
-        </div>
-        <div className="login-logo-row">
-          <img src={`${import.meta.env.BASE_URL}didi-logo.png`} alt="DiDi" style={{ width: 36, height: 36, objectFit: 'contain', borderRadius: 8 }} />
-          <div className="texts">
-            <div className="t1">Tequila 1.0</div>
-            <div className="t2">{t('nav.internalPanel')}</div>
-          </div>
-        </div>
-
-        <h1>{t('pages.login.title')}</h1>
-        <p className="sub">{t('pages.login.subtitle')}</p>
-
-        <button className="btn-google" onClick={googleLogin}>
-          <GoogleIcon />
-          {t('pages.login.continueWithGoogle')}
+    <main className="tq-login" data-motion={motionPaused ? 'paused' : 'playing'}>
+      <div className="tq-login__hero">
+        <TequilaScene paused={motionPaused} />
+        <button type="button" className="tq-login__motion" onClick={() => setMotionOverride(!motionPaused)} aria-pressed={!motionPaused} aria-label={motionPaused ? copy.play : copy.pause} title={motionPaused ? copy.play : copy.pause}>
+          <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            {motionPaused ? <path d="m7 4 9 6-9 6V4Z" /> : <path d="M6 4h3v12H6z M12 4h3v12h-3z" />}
+          </svg>
         </button>
+      </div>
 
-        {import.meta.env.DEV && (
-          <div style={{ marginTop: 24, display: 'grid', gap: 10 }}>
-            <label htmlFor="dev-account" style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 600 }}>
-              Usuario local
-            </label>
-            <select
-              id="dev-account"
-              value={devEmail}
-              onChange={(event) => setDevEmail(event.target.value)}
-              onKeyDown={(event) => { if (event.key === 'Enter') void localLogin(); }}
-              aria-label="Usuario para acceso local"
-              disabled={devAccountsLoading}
-              style={{ padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)' }}
-            >
-              {devAccountsLoading && <option value="">Cargando usuarios…</option>}
-              {!devAccountsLoading && devAccounts.length === 0 && <option value="">No hay usuarios disponibles</option>}
-              {Object.entries(groupedDevAccounts).map(([role, accounts]) => (
-                <optgroup key={role} label={role}>
-                  {accounts.map(item => (
-                    <option key={item.id} value={item.email}>{item.name} — {item.email}</option>
-                  ))}
-                </optgroup>
-              ))}
+      <section className="tq-login__panel" aria-labelledby="tq-login-title">
+        <div className="tq-login__preferences">
+          <label className="tq-login__language">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><circle cx="10" cy="10" r="7" /><ellipse cx="10" cy="10" rx="3" ry="7" /><path d="M3 10h14" /></svg>
+            <span className="sr-only">{copy.language}</span>
+            <select value={lang} onChange={event => setLang(event.target.value as Lang)} aria-label={copy.language}>
+              <option value="en">English</option><option value="es">Español</option><option value="zh-CN">简体中文</option>
             </select>
-            {selectedDevAccount && (
-              <div style={{ padding: '9px 11px', borderRadius: 8, background: 'var(--surface-2)', color: 'var(--text-muted)', fontSize: '0.72rem', lineHeight: 1.5 }}>
-                <strong style={{ color: 'var(--text)' }}>{selectedDevAccount.roles.join(' + ')}</strong>
-                {' · '}{selectedDevAccount.permissions.length} permisos
-                {selectedDevAccount.sectionName && <>{' · '}{selectedDevAccount.sectionName}</>}
-              </div>
-            )}
-            <button className="btn-google" onClick={() => void localLogin()} disabled={devLoading || devAccountsLoading || !devEmail.trim()}>
-              {devLoading ? 'Ingresando…' : 'Acceder como este usuario'}
-            </button>
-            {devError && <p style={{ margin: 0, color: 'var(--danger)', fontSize: '0.8rem' }}>{devError}</p>}
-          </div>
-        )}
-
-        <p style={{ marginTop: 32, fontSize: '0.72rem', color: 'var(--text-muted)', lineHeight: 1.6 }}>
-          {t('pages.login.domainNote').replace('@didi-labs.com', '')}
-          <strong>@didi-labs.com</strong>
-          {' accounts.'}
-        </p>
-      </div>
-
-      <div className="login-aside">
-        <VoxelOrangeWorld />
-        <div className="login-aside-scrim" aria-hidden="true" />
-        <div className="login-aside-logo">
-          <img src={`${import.meta.env.BASE_URL}didi-logo.png`} alt="DiDi" style={{ width: 80, height: 80, objectFit: 'contain', borderRadius: 16, marginBottom: 16 }} />
-          <strong>Tequila 1.0</strong>
-          <p>Operations Panel<br />Task &amp; Workflow Management<br />for Delivery Brands</p>
+          </label>
+          <ThemeSelector compact />
         </div>
-      </div>
-    </div>
+
+        <div className="tq-login__form">
+          <h1 className="sr-only" id="tq-login-title">{t('pages.login.continueWithGoogle')}</h1>
+
+          <button type="button" className="tq-login__google" onClick={googleLogin} disabled={googlePending || devLoading} aria-busy={googlePending}>
+            <span className="tq-login__google-icon"><GoogleIcon /></span>
+            <span aria-live="polite">{googlePending ? copy.connecting : t('pages.login.continueWithGoogle')}</span>
+            <svg className={googlePending ? 'tq-login__spinner' : 'tq-login__arrow'} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+              {googlePending ? <path d="M20 12a8 8 0 1 1-8-8" /> : <path d="M4 12h16 m-6-6 6 6-6 6" />}
+            </svg>
+          </button>
+
+          <p className="tq-login__access-note">{copy.access}</p>
+
+          {localLoginEnabled && (
+            <details className="tq-login__local-access">
+              <summary>{copy.localAccess}<span aria-hidden="true">+</span></summary>
+              <form onSubmit={event => { event.preventDefault(); void localLogin(); }} aria-busy={devLoading}>
+                <label htmlFor="dev-account">{copy.localUser}</label>
+                <select id="dev-account" value={devEmail} onChange={event => setDevEmail(event.target.value)} disabled={devAccountsLoading || devLoading || googlePending}>
+                  {devAccountsLoading && <option value="">{copy.loadingUsers}</option>}
+                  {!devAccountsLoading && devAccounts.length === 0 && <option value="">{copy.noUsers}</option>}
+                  {Object.entries(groupedDevAccounts).map(([role, accounts]) => (
+                    <optgroup key={role} label={role}>{accounts.map(item => <option key={item.id} value={item.email}>{item.name} — {item.email}</option>)}</optgroup>
+                  ))}
+                </select>
+                {selectedDevAccount && <p className="tq-login__local-role"><strong>{selectedDevAccount.roles.join(' + ')}</strong>{' · '}{selectedDevAccount.permissions.length} {copy.permissions}{selectedDevAccount.sectionName && <>{' · '}{selectedDevAccount.sectionName}</>}</p>}
+                <button type="submit" className="tq-login__local-submit" disabled={devLoading || devAccountsLoading || googlePending || !devEmail.trim()}>{devLoading ? copy.signingIn : copy.localSubmit}</button>
+                {devError && <p className="tq-login__error" role="alert">{devError === 'users' ? copy.userError : copy.loginError}</p>}
+              </form>
+            </details>
+          )}
+        </div>
+      </section>
+    </main>
   );
 }

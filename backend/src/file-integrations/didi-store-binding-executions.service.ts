@@ -15,10 +15,11 @@ import { DidiStoreBindingCoordinator } from './didi-store-binding-coordinator.se
 import { DidiStoreBindingsService } from './didi-store-bindings.service';
 import {
   CreateDidiStoreBindingExecutionDto,
+  CreateQuickUnbindStoresDto,
   GetDidiStoreBindingExecutionDto,
   ListDidiStoreBindingExecutionsDto,
 } from './dto/didi-store-binding.dto';
-import { redactSensitiveText } from './didi-store-bindings.util';
+import { exactConfirmation, redactSensitiveText } from './didi-store-bindings.util';
 
 const ACTIVE_STATUSES: AutoOpenStatus[] = [AutoOpenStatus.pending, AutoOpenStatus.running];
 
@@ -76,6 +77,7 @@ export class DidiStoreBindingExecutionsService implements OnModuleInit {
     dto: CreateDidiStoreBindingExecutionDto,
     actorId: string,
     actorRoles: AccountRole[],
+    discoverUnbindPages = false,
   ) {
     const requestFingerprint = this.requestFingerprint(dto);
     const repeated = await this.findIdempotent(dto.idempotencyKey, requestFingerprint, actorId);
@@ -85,14 +87,14 @@ export class DidiStoreBindingExecutionsService implements OnModuleInit {
       const afterLock = await this.findIdempotent(dto.idempotencyKey, requestFingerprint, actorId);
       if (afterLock) return afterLock;
 
-      const prepared = await this.bindings.prepareMassExecution(dto, actorRoles);
+      const prepared = await this.bindings.prepareMassExecution(dto, actorRoles, discoverUnbindPages);
       const active = await this.prisma.didiStoreBindingExecution.findFirst({
         where: { applicationId: dto.applicationId, status: { in: ACTIVE_STATUSES } },
         select: { id: true },
       });
       if (active) throw new ConflictException('This application already has an active DiDi Bind/Unbind execution');
 
-      const totalBatches = dto.action === DidiStoreBindingAction.bind
+      const totalBatches = discoverUnbindPages ? 0 : dto.action === DidiStoreBindingAction.bind
         ? Math.ceil(dto.shops.length / 50)
         : new Set(dto.shops.map(shop => shop.remotePageNo)).size;
       try {
@@ -184,6 +186,49 @@ export class DidiStoreBindingExecutionsService implements OnModuleInit {
       }
     }
     return { execution: this.publicExecution(created) };
+  }
+
+  async createQuickUnbind(dto: CreateQuickUnbindStoresDto, actorId: string, actorRoles: AccountRole[]) {
+    if (dto.acknowledged !== true) {
+      throw new BadRequestException('Confirma el Unbind antes de enviar el trabajo.');
+    }
+    const preview = await this.bindings.previewQuickUnbind(dto.shopIds, actorRoles, true);
+    const blocked = preview.groups.find(group => !group.guards.canUnbind);
+    if (blocked) {
+      throw new BadRequestException(`Unbind no está habilitado para ${blocked.application.appName}; revisa el entorno de la aplicación y los permisos.`);
+    }
+    const executions = [];
+    const errors: Array<{ applicationId: string; applicationName: string; shopIds: string[]; message: string }> = [];
+    for (const group of preview.groups) {
+      if (group.application.environment === 'unconfigured') {
+        throw new BadRequestException(group.configurationError);
+      }
+      const shops = group.shops.map(shop => ({ shopId: shop.shopId, appShopId: shop.appShopId }));
+      const hash = createHash('sha256')
+        .update(`${dto.idempotencyKey}\u0000${group.application.id}`)
+        .digest('hex');
+      const idempotencyKey = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+      try {
+        const result = await this.create({
+          idempotencyKey,
+          applicationId: group.application.id,
+          action: DidiStoreBindingAction.unbind,
+          shops,
+          confirmation: exactConfirmation('unbind', shops, group.application.environment, group.application.appId),
+          reason: 'Unbind rápido confirmado por el operador en Guaro',
+          productionAcknowledged: true,
+        }, actorId, actorRoles, true);
+        executions.push(result.execution);
+      } catch (error) {
+        errors.push({
+          applicationId: group.application.id,
+          applicationName: group.application.appName,
+          shopIds: shops.map(shop => shop.shopId),
+          message: redactSensitiveText((error as Error).message || 'No se pudo crear el trabajo.'),
+        });
+      }
+    }
+    return { executions, errors };
   }
 
   async list(dto: ListDidiStoreBindingExecutionsDto) {

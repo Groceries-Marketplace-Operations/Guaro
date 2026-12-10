@@ -96,7 +96,7 @@ test('City Club scope is rejected for Colombia and retained for Mexico', async (
       findFirst: async () => null,
       create: async ({ data }: { data: Record<string, unknown> }) => { saved.push(data); return data; },
     },
-  } as never, {} as never);
+  } as never, {} as never, {} as never);
   const rule = {
     name: 'Store amount filter', kind: FileIntegrationKind.price_filter,
     sftpApplicationId: '11111111-1111-4111-8111-111111111111',
@@ -114,7 +114,7 @@ test('City Club scope is rejected for Colombia and retained for Mexico', async (
   assert.equal(saved[0].timezone, 'America/Mexico_City');
   const wrongAccount = new FileIntegrationsService({
     sftpApplication: { findFirst: async () => ({ id: 'sftp-app', name: 'Cencosud', active: true }) },
-  } as never, {} as never);
+  } as never, {} as never, {} as never);
   await assert.rejects(wrongAccount.create(plainToInstance(UpsertFileIntegrationRuleDto, {
     ...rule, country: Country.MX,
   }), 'operator'), /requires the Soriana SFTP account/);
@@ -147,7 +147,7 @@ test('code-only rule saves code matching without requiring any amount field', as
       findFirst: async () => null,
       create: async ({ data }: { data: Record<string, unknown> }) => { saved = data; return data; },
     },
-  } as never, {} as never);
+  } as never, {} as never, {} as never);
   await service.create(plainToInstance(UpsertFileIntegrationRuleDto, {
     name: 'Cencosud code filter',
     kind: FileIntegrationKind.price_filter,
@@ -174,7 +174,7 @@ test('legacy rule creation with selected codes preserves combined filtering', as
       findFirst: async () => null,
       create: async ({ data }: { data: Record<string, unknown> }) => { saved = data; return data; },
     },
-  } as never, {} as never);
+  } as never, {} as never, {} as never);
   await service.create(plainToInstance(UpsertFileIntegrationRuleDto, {
     name: 'Existing mixed filter',
     kind: FileIntegrationKind.price_filter,
@@ -197,7 +197,7 @@ test('an inactive SFTP account can be configured but cannot enable a processing 
       findFirst: async () => null,
       create: async ({ data }: { data: Record<string, unknown> }) => { created++; return data; },
     },
-  } as never, {} as never);
+  } as never, {} as never, {} as never);
   const rule = {
     name: 'Cencosud UPC filter',
     kind: FileIntegrationKind.price_filter,
@@ -237,7 +237,7 @@ test('a second processing rule cannot target the same SFTP account, file pattern
       },
       create: async () => { created = true; },
     },
-  } as never, {} as never);
+  } as never, {} as never, {} as never);
 
   await assert.rejects(service.create(plainToInstance(UpsertFileIntegrationRuleDto, {
     name: 'Another Cencosud filter',
@@ -262,10 +262,10 @@ test('editing a processing SFTP rule is blocked before resetting its file states
     },
     fileIntegrationExecution: { count: async () => 1 },
     $transaction: async () => { resetCalled = true; },
-  } as never, {} as never);
+  } as never, {} as never, {} as never);
   await assert.rejects(service.update('rule-1', plainToInstance(UpsertFileIntegrationRuleDto, {
     name: 'Changed',
     kind: FileIntegrationKind.price_filter,
-  })), /Stop the active SFTP processing execution/);
+  }), 'actor-id'), /Stop the active SFTP processing execution/);
   assert.equal(resetCalled, false);
 });

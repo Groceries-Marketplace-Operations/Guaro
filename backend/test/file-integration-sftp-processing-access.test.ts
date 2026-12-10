@@ -13,6 +13,8 @@ test('SFTP processing remains administrator-only even if another role has a perm
     { list: async () => [] } as never,
     {} as never,
     { can: async (_user: JwtUser, required: string[]) => { permissions.push(required); return true; } } as never,
+    {} as never,
+    {} as never,
   );
 
   await assert.rejects(controller.list(FileIntegrationKind.price_filter, user(AccountRole.bpo)), ForbiddenException);
@@ -31,6 +33,8 @@ test('SFTP account options use the processing permission and expose no credentia
       return expected;
     } } } as never,
     { can: async (_user: JwtUser, required: string[]) => { permissions.push(required); return true; } } as never,
+    {} as never,
+    {} as never,
   );
 
   await assert.rejects(controller.sftpOptions(user(AccountRole.bpo)), ForbiddenException);

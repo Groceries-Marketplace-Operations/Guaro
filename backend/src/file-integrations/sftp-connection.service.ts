@@ -26,11 +26,11 @@ export class SftpConnectionService {
       where: { id: applicationId, active: true, deletedAt: null },
     });
     if (!application) throw new NotFoundException('Active SFTP application not found');
-    const poolSize = Math.min(Math.max(Math.trunc(size), 1), 5);
+    const poolSize = Math.min(Math.max(Math.trunc(size), 1), 15);
     const clients = Array.from({ length: poolSize }, (_, index) => new SftpClient(`tequila-${application.id}-${index + 1}`));
     const password = decrypt(application.password, this.encryptionKey);
     try {
-      await Promise.all(clients.map(client => client.connect({
+      const connections = await Promise.allSettled(clients.map(client => client.connect({
         host: application.host,
         port: application.port,
         username: application.username,
@@ -41,7 +41,12 @@ export class SftpConnectionService {
         retries: 2,
         retry_minTimeout: 1500,
       })));
-      return await action(clients, this.normalizeRoot(application.rootPath));
+      const connected = clients.filter((_, index) => connections[index].status === 'fulfilled');
+      if (connected.length === 0) {
+        const failure = connections.find(value => value.status === 'rejected') as PromiseRejectedResult | undefined;
+        throw failure?.reason ?? new Error('No SFTP connections could be opened');
+      }
+      return await action(connected, this.normalizeRoot(application.rootPath));
     } finally {
       await Promise.all(clients.map(client => client.end().catch(() => false)));
     }

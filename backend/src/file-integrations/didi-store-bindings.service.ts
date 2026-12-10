@@ -327,13 +327,108 @@ export class DidiStoreBindingsService {
     };
   }
 
-  async prepareMassExecution(dto: CreateDidiStoreBindingExecutionDto, actorRoles: AccountRole[]) {
+  async previewQuickUnbind(
+    shopIds: string[],
+    actorRoles: AccountRole[] = [],
+    executePermissionAllowed = false,
+  ) {
+    const rows = await this.prisma.shop.findMany({
+      where: { shopId: { in: shopIds }, deletedAt: null },
+      select: {
+        shopId: true,
+        appShopId: true,
+        name: true,
+        brand: {
+          select: {
+            brandName: true,
+            deletedAt: true,
+            applicationId: true,
+          },
+        },
+      },
+    });
+    const byShopId = new Map<string, typeof rows[number]>();
+    for (const row of rows) {
+      if (byShopId.has(row.shopId)) {
+        throw new BadRequestException(`La tienda ${row.shopId} tiene varios registros locales activos.`);
+      }
+      byShopId.set(row.shopId, row);
+    }
+    const missing = shopIds.filter(shopId => !byShopId.has(shopId));
+    if (missing.length) {
+      throw new BadRequestException(
+        `${missing.length} tienda(s) no tienen un registro local activo: ${missing.slice(0, 8).join(', ')}`,
+      );
+    }
+    const grouped = new Map<string, Array<typeof rows[number]>>();
+    for (const shopId of shopIds) {
+      const row = byShopId.get(shopId)!;
+      if (row.brand.deletedAt || !row.brand.applicationId || !row.appShopId) {
+        throw new BadRequestException(`La tienda ${shopId} no tiene marca, aplicación o app_shop_id activo.`);
+      }
+      const group = grouped.get(row.brand.applicationId) ?? [];
+      group.push(row);
+      grouped.set(row.brand.applicationId, group);
+    }
+    const groups = [];
+    for (const [applicationId, shops] of grouped) {
+      const rawApplication = await this.prisma.application.findFirst({
+        where: { id: applicationId, deletedAt: null },
+        select: { id: true, appId: true, appName: true, country: true, didiBindingEnvironment: true },
+      });
+      if (!rawApplication) throw new BadRequestException(`La aplicación de estas tiendas ya no está activa: ${applicationId}.`);
+      let application: BindingApplication | undefined;
+      let configurationError = '';
+      try {
+        application = await this.application(applicationId);
+      } catch (error) {
+        if (!(error instanceof BadRequestException)) throw error;
+        configurationError = rawApplication.didiBindingEnvironment
+          ? `Revisa la configuración TEST/PRODUCCIÓN de ${rawApplication.appName} antes de usar Unbind.`
+          : `Configura el entorno Bind/Unbind de ${rawApplication.appName} en Aplicaciones antes de usar Unbind.`;
+      }
+      const appShopIds = new Set<string>();
+      for (const shop of shops) {
+        if (appShopIds.has(shop.appShopId)) {
+          throw new BadRequestException(`La aplicación ${rawApplication.appName} tiene varias tiendas con el mismo app_shop_id ${shop.appShopId}.`);
+        }
+        appShopIds.add(shop.appShopId);
+      }
+      groups.push({
+        application: application
+          ? this.publicApplication(application)
+          : {
+            id: rawApplication.id, appId: rawApplication.appId,
+            appName: rawApplication.appName, country: rawApplication.country,
+            environment: 'unconfigured' as const,
+          },
+        guards: application ? this.guardStatus(application, actorRoles, executePermissionAllowed) : { canUnbind: false },
+        configurationError,
+        shops: shops.map(shop => ({
+          shopId: shop.shopId,
+          appShopId: shop.appShopId,
+          name: shop.name,
+          brandName: shop.brand.brandName,
+        })),
+      });
+    }
+    return { total: shopIds.length, groups };
+  }
+
+  async prepareMassExecution(
+    dto: CreateDidiStoreBindingExecutionDto,
+    actorRoles: AccountRole[],
+    discoverUnbindPages = false,
+  ) {
     this.assertUnique(dto.shops, true, DIDI_MASS_MAX_SHOPS);
     if (dto.action === 'bind' && dto.shops.some(shop => shop.remotePageNo !== undefined)) {
       throw new BadRequestException('remotePageNo is only allowed for Unbind');
     }
-    if (dto.action === 'unbind' && dto.shops.some(shop => !shop.remotePageNo)) {
+    if (dto.action === 'unbind' && !discoverUnbindPages && dto.shops.some(shop => !shop.remotePageNo)) {
       throw new BadRequestException('Every Unbind store requires remotePageNo from the DiDi shop-list page');
+    }
+    if (discoverUnbindPages && (dto.action !== 'unbind' || dto.shops.some(shop => shop.remotePageNo !== undefined))) {
+      throw new BadRequestException('Unbind rápido obtiene las páginas de DiDi en segundo plano.');
     }
     const application = await this.application(dto.applicationId);
     this.assertWriteAllowed(
@@ -354,6 +449,48 @@ export class DidiStoreBindingsService {
         .update(`${application.appId}\u0000${application.encryptedSecret}`)
         .digest('hex'),
     };
+  }
+
+  async discoverDurableUnbindPages(
+    applicationId: string,
+    shops: Array<{ shopId: string; appShopId: string }>,
+    expectedEnvironment: 'test' | 'production',
+    expectedApplicationSnapshotFingerprint?: string,
+    onPage?: (pageNo: number, totalPages: number) => Promise<void>,
+  ) {
+    const application = await this.assertDurableRuntimeAllowed(
+      applicationId, 'unbind', expectedEnvironment, expectedApplicationSnapshotFingerprint,
+    );
+    await this.assertLocalMappings(application, shops);
+    const secret = decrypt(application.encryptedSecret, this.encryptionKey);
+    const remaining = new Map(shops.map(shop => [shop.shopId, shop]));
+    const resolved: Array<{ shopId: string; appShopId: string; remotePageNo: number }> = [];
+    const failures: DidiBindingResult[] = [];
+    let totalPages = 1;
+    for (let pageNo = 1; pageNo <= totalPages && remaining.size; pageNo += 1) {
+      const page = await this.fetchBoundPage(application, secret, pageNo, 100);
+      totalPages = page.totalPages;
+      if (!Number.isInteger(totalPages) || totalPages < 1 || totalPages > 10_000) {
+        throw new Error('DiDi returned an invalid or unbounded number of shop-list pages');
+      }
+      for (const remote of page.shops) {
+        const expected = remaining.get(remote.shopId);
+        if (!expected) continue;
+        remaining.delete(remote.shopId);
+        if (remote.appShopId !== expected.appShopId) {
+          failures.push({ ...expected, status: 'failed', reason: 'El app_shop_id de DiDi no coincide con el registro local.' });
+        } else if (!remote.bound) {
+          failures.push({ ...expected, status: 'failed', reason: 'La tienda ya está desvinculada en DiDi.' });
+        } else {
+          resolved.push({ ...expected, remotePageNo: pageNo });
+        }
+      }
+      await onPage?.(pageNo, totalPages);
+    }
+    for (const shop of remaining.values()) {
+      failures.push({ ...shop, status: 'failed', reason: 'La tienda no aparece en el listado de DiDi para esta aplicación.' });
+    }
+    return { resolved, failures };
   }
 
   async assertDurableRuntimeAllowed(
