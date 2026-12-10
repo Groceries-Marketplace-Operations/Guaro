@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, DefaultValuePipe, Delete, ForbiddenException, Get, Param, ParseIntPipe, Patch, Post, Query, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Param, Patch, Post, Query, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ConfigService } from '@nestjs/config';
 import { AccountRole, FileIntegrationKind } from '@prisma/client';
@@ -11,7 +11,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { UpsertFileIntegrationRuleDto } from './dto/upsert-file-integration-rule.dto';
 import { FileIntegrationsService } from './file-integrations.service';
 import { StockOverrideRule, transformSorianaStock } from './stock-transform.util';
-import { StockControlItemService } from './stock-control-item.service';
+import { parseStockListFilters, parseStockPage, StockControlItemService } from './stock-control-item.service';
 
 @Controller('integrations/file-integrations')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -27,12 +27,13 @@ export class FileIntegrationsController {
   @Get('stock-items')
   async stockItemsList(
     @CurrentUser() user: JwtUser,
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
-    @Query('search') search = '',
-    @Query('status') status = 'all',
+    @Query('page') page: unknown = 1,
+    @Query('search') search: unknown = '',
+    @Query('status') status: unknown = 'all',
   ) {
     await this.assertKindAccess(user, FileIntegrationKind.stock_transform);
-    return this.stockItems.list(page, search, status);
+    const filters = parseStockListFilters(page, search, status);
+    return this.stockItems.list(filters.page, filters.search, filters.status);
   }
 
   @Get('stock-items/engine')
@@ -183,15 +184,13 @@ export class FileIntegrationsController {
   @Get('stock-rules')
   async stockRules(
     @CurrentUser() user: JwtUser,
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
-    @Query('search') search = '',
-    @Query('status') status = 'all',
+    @Query('page') page: unknown = 1,
+    @Query('search') search: unknown = '',
+    @Query('status') status: unknown = 'all',
   ) {
     await this.assertKindAccess(user, FileIntegrationKind.stock_transform);
-    if (page < 1 || search.length > 120 || !['all', 'active', 'paused'].includes(status)) {
-      throw new BadRequestException('Invalid stock rule filter');
-    }
-    return this.service.stockCatalog(page, search, status);
+    const filters = parseStockListFilters(page, search, status);
+    return this.service.stockCatalog(filters.page, filters.search, filters.status);
   }
 
   @Get('stock-rules/:id')
@@ -264,9 +263,9 @@ export class FileIntegrationsController {
   }
 
   @Get('rules/:id/executions')
-  async executions(@Param('id') id: string, @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number, @CurrentUser() user: JwtUser) {
+  async executions(@Param('id') id: string, @Query('page') page: unknown = 1, @CurrentUser() user: JwtUser) {
     await this.assertRuleAccess(user, id);
-    return this.service.executions(id, page);
+    return this.service.executions(id, parseStockPage(page));
   }
 
   @Get('executions/:executionId/files/:fileName')

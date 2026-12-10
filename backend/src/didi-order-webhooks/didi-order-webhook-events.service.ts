@@ -126,6 +126,7 @@ export class DidiOrderWebhookEventsService {
     const summary = {
       total: summaryGroups.reduce((sum, group) => sum + group._count._all, 0),
       accepted: summaryByOutcome.accepted ?? 0,
+      acceptance_skipped: summaryByOutcome.acceptance_skipped ?? 0,
       deduplicated: summaryByOutcome.deduplicated ?? 0,
       rejected: summaryByOutcome.rejected ?? 0,
       failed: summaryByOutcome.failed ?? 0,

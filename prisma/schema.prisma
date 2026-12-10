@@ -214,6 +214,7 @@ enum AutoOpenStatus {
 enum DidiOrderWebhookStatus {
   processing
   accepted
+  acceptance_skipped
   failed
 }
 
@@ -245,6 +246,7 @@ enum DidiOrderWebhookRequestStage {
 enum DidiOrderWebhookRequestOutcome {
   processing
   accepted
+  acceptance_skipped
   deduplicated
   rejected
   failed
@@ -774,6 +776,7 @@ model Application {
   orderWebhookCreatedAt      DateTime?                   @map("order_webhook_created_at") @db.Timestamptz
   orderWebhookRotatedAt      DateTime?                   @map("order_webhook_rotated_at") @db.Timestamptz
   orderWebhookDisabledAt     DateTime?                   @map("order_webhook_disabled_at") @db.Timestamptz
+  orderWebhookAutoAccept     Boolean                     @default(true) @map("order_webhook_auto_accept")
   orderWebhookProfitMode     DidiOrderWebhookProfitMode? @map("order_webhook_profit_mode")
   orderWebhookProfitValue    Decimal?                    @map("order_webhook_profit_value") @db.Decimal(18, 6)
   orderWebhookNativeToMxn    Decimal?                    @map("order_webhook_native_to_mxn") @db.Decimal(20, 10)

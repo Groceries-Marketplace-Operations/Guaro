@@ -6,6 +6,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { decrypt, encrypt } from '../common/crypto.util';
 import { CreateApplicationDto } from './dto/create-application.dto';
 import { UpdateApplicationDto } from './dto/update-application.dto';
+import { UpdateOrderWebhookSettingsDto } from './dto/update-order-webhook-settings.dto';
 import { UpdateOrderWebhookFinanceDto } from './dto/update-order-webhook-finance.dto';
 import { UpdateOrderWebhookForwardingDto } from './dto/update-order-webhook-forwarding.dto';
 import {
@@ -28,6 +29,7 @@ const ORDER_WEBHOOK_SELECT = {
   orderWebhookCreatedAt: true,
   orderWebhookRotatedAt: true,
   orderWebhookDisabledAt: true,
+  orderWebhookAutoAccept: true,
   country: true,
   orderWebhookProfitMode: true,
   orderWebhookProfitValue: true,
@@ -276,6 +278,14 @@ export class ApplicationsService {
     return this.orderWebhookResponse(updated);
   }
 
+  async updateOrderWebhookSettings(id: string, dto: UpdateOrderWebhookSettingsDto) {
+    if (typeof dto.autoAccept !== 'boolean') throw new BadRequestException('autoAccept must be a boolean');
+    await this.orderWebhookApplication(id);
+    const updated = await this.prisma.application.update({
+      where: { id }, data: { orderWebhookAutoAccept: dto.autoAccept }, select: ORDER_WEBHOOK_SELECT,
+    });
+    return this.orderWebhookResponse(updated);
+  }
   async updateOrderWebhookFinance(id: string, dto: UpdateOrderWebhookFinanceDto) {
     const application = await this.orderWebhookApplication(id);
     const mode = dto.mode !== undefined ? dto.mode : application.orderWebhookProfitMode;
@@ -435,6 +445,7 @@ export class ApplicationsService {
       appName: application.appName,
       createdAt: application.orderWebhookCreatedAt,
       rotatedAt: application.orderWebhookRotatedAt,
+      autoAccept: application.orderWebhookAutoAccept !== false,
       lastReceivedAt: lastReceived?.createdAt ?? null,
       lastAcceptedAt: lastAccepted?.acceptedAt ?? null,
       lastError: lastFailed?.errorMessage ?? lastFailed?.remoteErrmsg ?? null,

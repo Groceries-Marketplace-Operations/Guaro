@@ -17,14 +17,34 @@ type ItemInput = {
 
 type BulkInput = Omit<ItemInput, 'appShopId' | 'appShopIds'> & { shopIds?: string[] };
 
+// Query values are untrusted: Express can supply repeated keys as arrays or objects.
+// Keep this parser shared by the HTTP boundary and direct service callers.
+export function parseStockPage(value: unknown = 1): number {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^[1-9]\d*$/.test(value))) {
+    throw new BadRequestException('Invalid stock rule page');
+  }
+  const page = typeof value === 'number' ? value : Number(value);
+  // Keep pagination offsets within Prisma's signed 32-bit range (50 rows/page).
+  if (!Number.isSafeInteger(page) || page < 1 || page > Math.floor(2_147_483_647 / 50) + 1) {
+    throw new BadRequestException('Invalid stock rule page');
+  }
+  return page;
+}
+
+export function parseStockListFilters(page: unknown = 1, search: unknown = '', status: unknown = 'all') {
+  if (typeof search !== 'string' || search.length > 120
+    || typeof status !== 'string' || !['all', 'active', 'paused'].includes(status)) {
+    throw new BadRequestException('Invalid stock rule filter');
+  }
+  return { page: parseStockPage(page), search, status };
+}
+
 @Injectable()
 export class StockControlItemService {
   constructor(private readonly prisma: PrismaService, private readonly config: ConfigService) {}
 
-  async list(page = 1, search = '', status = 'all') {
-    if (page < 1 || search.length > 120 || !['all', 'active', 'paused'].includes(status)) {
-      throw new BadRequestException('Invalid stock rule filter');
-    }
+  async list(pageValue: unknown = 1, searchValue: unknown = '', statusValue: unknown = 'all') {
+    const { page, search, status } = parseStockListFilters(pageValue, searchValue, statusValue);
     const term = search.trim();
     const matchingShops = term ? await this.prisma.shop.findMany({
       where: { deletedAt: null, brand: { deletedAt: null, country: Country.MX, OR: [

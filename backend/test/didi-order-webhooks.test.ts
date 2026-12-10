@@ -245,7 +245,7 @@ test('confirmation budget migration is metadata-only and defers table validation
 
 interface ExistingEvent {
   id: string;
-  status: 'processing' | 'accepted' | 'failed';
+  status: 'processing' | 'accepted' | 'acceptance_skipped' | 'failed';
   appShopId: string;
   didiShopId: string | null;
   startedAt: Date;
@@ -259,6 +259,7 @@ interface ExistingEvent {
 }
 
 function receiver(options: {
+  autoAccept?: boolean;
   shops?: string[];
   shopResponses?: string[][];
   shopRecordResponses?: Array<Array<{
@@ -330,6 +331,7 @@ function receiver(options: {
           id: APPLICATION_ID,
           appId: APP_ID,
           appSecret: encrypt(SECRET, KEY),
+          orderWebhookAutoAccept: options.autoAccept,
           country: options.finance?.country ?? Country.MX,
           orderWebhookProfitMode: options.finance?.mode ?? null,
           orderWebhookProfitValue: options.finance
@@ -390,7 +392,7 @@ function receiver(options: {
         if (options.createUniqueConflict || existing) throw { code: 'P2002' };
         existing = {
           id: 'event-1',
-          status: 'processing',
+          status: (input.data.status ?? 'processing') as ExistingEvent['status'],
           appShopId: APP_SHOP_ID,
           didiShopId: String(input.data.didiShopId),
           startedAt: new Date(),
@@ -2136,6 +2138,7 @@ interface AdminApplicationState {
   orderWebhookCreatedAt: Date | null;
   orderWebhookRotatedAt: Date | null;
   orderWebhookDisabledAt: Date | null;
+  orderWebhookAutoAccept: boolean;
   orderWebhookProfitMode: DidiOrderWebhookProfitMode | null;
   orderWebhookProfitValue: Prisma.Decimal | null;
   orderWebhookNativeToMxn: Prisma.Decimal | null;
@@ -2159,6 +2162,7 @@ function adminService() {
     orderWebhookCreatedAt: null,
     orderWebhookRotatedAt: null,
     orderWebhookDisabledAt: null,
+    orderWebhookAutoAccept: true,
     orderWebhookProfitMode: null,
     orderWebhookProfitValue: null,
     orderWebhookNativeToMxn: null,
@@ -2331,4 +2335,153 @@ test('global error logging redacts the bearer token from the route', () => {
   const safe = redactSensitiveRequestUrl(url);
   assert.equal(safe, '/didi-order-webhooks/[redacted]?source=didi');
   assert.equal(safe.includes(TOKEN), false);
+});
+
+test('auto-accept OFF records and forwards exact orderNew bytes without shop lookup, authentication or confirmation', async () => {
+  const persisted: Buffer[] = [];
+  const published: string[] = [];
+  const subject = receiver({ autoAccept: false, shops: [], orderForwarding: {
+    persist: async input => { persisted.push(input.rawBody); return 'delivery-off'; },
+    publish: id => { published.push(id); },
+  } });
+  const body = payload({ shopId: REMOTE_SHOP_ID, priceJson: '{"order_price":3500,"real_price":3200,"real_pay_price":3000}' });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => { throw new Error('OFF must not call DiDi'); }) as typeof fetch;
+  try {
+    const result = await subject.value.receive(TOKEN, body);
+    assert.equal(result.status, 'acceptance_skipped');
+    assert.equal(result.accepted, false);
+    assert.equal(result.deduplicated, false);
+  } finally { globalThis.fetch = originalFetch; }
+  assert.deepEqual(persisted, [body]);
+  assert.deepEqual(published, ['delivery-off']);
+  assert.equal(subject.shopFindCalls.length, 0);
+  assert.equal(subject.inventoryFindCalls.length, 0);
+  assert.equal(subject.rawQueries.length, 0);
+  assert.equal(subject.currentEvent()?.status, 'acceptance_skipped');
+  assert.equal(subject.currentEvent()?.acceptedCount, 0);
+  assert.equal(subject.currentEvent()?.confirmationCalls, 0);
+  assert.equal(subject.eventCreates[0].orderPriceMinor, 3500n);
+  assert.equal(subject.requestUpdates.at(-1)?.outcome, 'acceptance_skipped');
+  assert.equal(subject.requestUpdates.at(-1)?.profitRecognized, false);
+});
+
+test('OFF duplicate deliveries retain one event and preserve the full future confirmation budget', async () => {
+  const subject = receiver({ autoAccept: false });
+  const results = await Promise.all([
+    subject.value.receive(TOKEN, payload({ shopId: REMOTE_SHOP_ID })),
+    subject.value.receive(TOKEN, payload({ shopId: REMOTE_SHOP_ID })),
+  ]);
+  assert.equal(results.filter(result => result.deduplicated).length, 1);
+  assert.equal(subject.currentEvent()?.status, 'acceptance_skipped');
+  assert.equal(subject.currentEvent()?.acceptedCount, 0);
+  assert.equal(subject.currentEvent()?.confirmationCalls, 0);
+  assert.equal(subject.requestCreates.length, 2);
+  assert.equal(subject.requestUpdates.filter(row => row.outcome === 'acceptance_skipped').length, 2);
+});
+
+test('an OFF redelivery never overwrites an accepted order or consumes its second slot', async () => {
+  const subject = receiver({ autoAccept: false, existing: {
+    id: 'accepted-existing', status: 'accepted', appShopId: APP_SHOP_ID, didiShopId: REMOTE_SHOP_ID,
+    startedAt: new Date(), acceptedCount: 1, confirmationCalls: 1, profitMxn: new Prisma.Decimal('5'),
+  } });
+  const result = await subject.value.receive(TOKEN, payload({ shopId: REMOTE_SHOP_ID }));
+  assert.equal(result.status, 'acceptance_skipped');
+  assert.equal(result.deduplicated, true);
+  assert.equal(subject.currentEvent()?.status, 'accepted');
+  assert.equal(subject.currentEvent()?.acceptedCount, 1);
+  assert.equal(subject.currentEvent()?.confirmationCalls, 1);
+  assert.equal(subject.currentEvent()?.profitMxn?.toString(), '5');
+  assert.equal(subject.updates.length, 0);
+});
+
+test('re-enabling auto-accept permits a later delivery of the same previously skipped order', async () => {
+  const settings = { autoAccept: false };
+  const subject = receiver(settings);
+  const body = payload({ shopId: REMOTE_SHOP_ID });
+  await subject.value.receive(TOKEN, body);
+  settings.autoAccept = true;
+  let confirmations = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes('/refresh')) return new Response(JSON.stringify({ errno: 0, data: { refresh_token: 'refresh' } }));
+    if (url.includes('/get')) return new Response(JSON.stringify({ errno: 0, data: { auth_token: 'auth' } }));
+    assert.ok(url.endsWith('/v1/order/order/confirm'));
+    confirmations++;
+    return new Response(JSON.stringify({ errno: 0, errmsg: 'ok' }));
+  }) as typeof fetch;
+  try {
+    const result = await subject.value.receive(TOKEN, body);
+    assert.equal(result.accepted, true);
+    assert.equal(result.deduplicated, false);
+  } finally { globalThis.fetch = originalFetch; }
+  assert.equal(confirmations, 1);
+  assert.equal(subject.currentEvent()?.acceptedCount, 1);
+  assert.equal(subject.currentEvent()?.confirmationCalls, 1);
+});
+
+test('auto-accept ON explicitly retains the production confirmation path', async () => {
+  const subject = receiver({ autoAccept: true });
+  let confirmations = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes('/refresh')) return new Response(JSON.stringify({ errno: 0, data: { refresh_token: 'refresh' } }));
+    if (url.includes('/get')) return new Response(JSON.stringify({ errno: 0, data: { auth_token: 'auth' } }));
+    assert.ok(url.endsWith('/v1/order/order/confirm'));
+    confirmations++;
+    return new Response(JSON.stringify({ errno: 0, errmsg: 'ok' }));
+  }) as typeof fetch;
+  try { assert.equal((await subject.value.receive(TOKEN, payload({ shopId: REMOTE_SHOP_ID }))).accepted, true); }
+  finally { globalThis.fetch = originalFetch; }
+  assert.equal(confirmations, 1);
+});
+
+test('OFF without a complete shop pair still records and forwards without inventing IDs', async () => {
+  const persisted: Buffer[] = [];
+  const subject = receiver({ autoAccept: false, orderForwarding: {
+    persist: async input => { persisted.push(input.rawBody); return null; }, publish: () => {},
+  } });
+  const body = payload({ shopId: REMOTE_SHOP_ID, omitRootAppShopId: true, omitNestedAppShopId: true });
+  const result = await subject.value.receive(TOKEN, body);
+  assert.equal(result.status, 'acceptance_skipped');
+  assert.equal(result.appShopId, null);
+  assert.deepEqual(persisted, [body]);
+  assert.equal(subject.eventCreates.length, 0);
+  assert.equal(subject.requestUpdates.at(-1)?.didiShopId, REMOTE_SHOP_ID);
+  assert.equal(subject.requestUpdates.at(-1)?.eventId, null);
+  assert.equal(subject.shopFindCalls.length, 0);
+});
+
+test('OFF only acknowledges configured forwarding after durable persistence and tolerates Redis publication failure', async () => {
+  const unavailable = receiver({ autoAccept: false, orderForwarding: {
+    persist: async () => { throw new Error('database unavailable'); }, publish: () => {},
+  } });
+  await assert.rejects(unavailable.value.receive(TOKEN, payload({ shopId: REMOTE_SHOP_ID })), BadGatewayException);
+  assert.equal(unavailable.requestUpdates.at(-1)?.outcome, 'failed');
+  const queued = receiver({ autoAccept: false, orderForwarding: {
+    persist: async () => 'durable-delivery', publish: () => { throw new Error('redis unavailable'); },
+  } });
+  const accepted = await queued.value.receive(TOKEN, payload({ shopId: REMOTE_SHOP_ID }));
+  assert.equal(accepted.status, 'acceptance_skipped');
+  assert.equal(queued.requestUpdates.at(-1)?.localHttpStatus, 200);
+});
+
+test('administrator changes only auto-accept while retaining the webhook URL and finance configuration', async () => {
+  const subject = adminService();
+  const original = await subject.value.createOrderWebhook(APPLICATION_ID);
+  assert.equal(original.autoAccept, true);
+  subject.state.orderWebhookProfitMode = DidiOrderWebhookProfitMode.fixed_mxn;
+  subject.state.orderWebhookProfitValue = new Prisma.Decimal(5);
+  const before = { ...subject.state };
+  const updated = await subject.value.updateOrderWebhookSettings(APPLICATION_ID, { autoAccept: false });
+  assert.equal(updated.autoAccept, false);
+  assert.equal(updated.enabled, true);
+  assert.equal(updated.url, original.url);
+  assert.equal(subject.state.orderWebhookTokenHash, before.orderWebhookTokenHash);
+  assert.equal(subject.state.orderWebhookProfitValue, before.orderWebhookProfitValue);
+  const reenabled = await subject.value.updateOrderWebhookSettings(APPLICATION_ID, { autoAccept: true });
+  assert.equal(reenabled.autoAccept, true);
+  await assert.rejects(subject.value.updateOrderWebhookSettings(APPLICATION_ID, { autoAccept: 'false' as unknown as boolean }), BadRequestException);
 });

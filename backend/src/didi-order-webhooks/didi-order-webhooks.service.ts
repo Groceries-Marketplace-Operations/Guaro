@@ -65,7 +65,7 @@ interface DidiOrderWebhookPayload {
 }
 interface ClaimedEvent {
   id: string;
-  status: 'processing' | 'accepted' | 'failed';
+  status: 'processing' | 'accepted' | 'acceptance_skipped' | 'failed';
   appShopId: string;
   didiShopId: string | null;
   acceptedCount: number;
@@ -286,6 +286,7 @@ export class DidiOrderWebhooksService {
         id: true,
         appId: true,
         appSecret: true,
+        orderWebhookAutoAccept: true,
         country: true,
         orderWebhookProfitMode: true,
         orderWebhookProfitValue: true,
@@ -352,6 +353,11 @@ export class DidiOrderWebhooksService {
         });
       } catch {
         this.logger.warn('An order webhook forwarding delivery could not be persisted');
+        // In receive-only mode a configured forwarding delivery must be durable
+        // before acknowledging, so a provider retry can recover a storage outage.
+        if (application.orderWebhookAutoAccept === false) {
+          throw new BadGatewayException('Order webhook forwarding could not be persisted');
+        }
       }
       if (forwardingDeliveryId) {
         try {
@@ -361,6 +367,23 @@ export class DidiOrderWebhooksService {
         }
       }
 
+      // The switch applies to this reception only. In-flight accepted requests
+      // keep their existing retry/budget semantics; OFF never consumes a confirmation slot.
+      if (application.orderWebhookAutoAccept === false) {
+        stage = 'idempotency';
+        const skipped = await this.persistSkippedAcceptance(application.id, payload);
+        eventId = skipped.id;
+        await this.completeRequest(requestLog.id, requestStartedAt, {
+          stage: 'completed', outcome: 'acceptance_skipped', localHttpStatus: HttpStatus.OK,
+          eventId, orderId: payload.orderId, type: payload.type,
+          appShopId: skipped.appShopId, didiShopId: skipped.didiShopId,
+          profitRecognized: false,
+        });
+        return {
+          accepted: false, deduplicated: skipped.deduplicated, status: 'acceptance_skipped' as const,
+          orderId: payload.orderId, appShopId: skipped.appShopId,
+        };
+      }
       stage = 'shop_resolution';
       await this.prisma.didiOrderWebhookRequest.update({
         where: { id: requestLog.id },
@@ -1002,6 +1025,8 @@ export class DidiOrderWebhooksService {
     ) {
       throw new BadRequestException('order_id was previously received for another app_shop_id');
     }
+    // A reception while auto-accept was OFF must not suppress a later ON delivery.
+    if (existing.status === 'acceptance_skipped') return null;
     const effectiveConfirmationCalls = Math.max(
       existing.confirmationCalls,
       existing.acceptedCount,
@@ -1426,6 +1451,46 @@ export class DidiOrderWebhooksService {
     }
   }
 
+  private async persistSkippedAcceptance(applicationId: string, payload: DidiOrderWebhookPayload) {
+    const where = { applicationId_orderId_type: { applicationId, orderId: payload.orderId, type: payload.type } };
+    const select = { id: true, appShopId: true, didiShopId: true, shop: { select: { shopId: true } } } as const;
+    const existingResult = (existing: { id: string; appShopId: string; didiShopId: string | null; shop: { shopId: string } | null }) => {
+      const didiShopId = existing.didiShopId ?? existing.shop?.shopId ?? null;
+      if (payload.shopId && didiShopId && payload.shopId !== didiShopId) {
+        throw new BadRequestException('order_id was previously received for another shop_id');
+      }
+      if (!payload.shopId && payload.appShopId && payload.appShopId !== existing.appShopId) {
+        throw new BadRequestException('order_id was previously received for another app_shop_id');
+      }
+      return { id: existing.id, appShopId: existing.appShopId, didiShopId, deduplicated: true };
+    };
+    const existing = await this.prisma.didiOrderWebhookEvent.findUnique({ where, select });
+    if (existing) return existingResult(existing);
+    // Partial identity remains visible in the request audit and durable forwarding
+    // without authentication, remote mapping or fabricated identifiers.
+    if (!payload.appShopId || !payload.shopId) {
+      return { id: null, appShopId: payload.appShopId ?? null, didiShopId: payload.shopId ?? null, deduplicated: false };
+    }
+    try {
+      const created = await this.prisma.didiOrderWebhookEvent.create({
+        data: {
+          applicationId, appShopId: payload.appShopId, didiShopId: payload.shopId,
+          orderId: payload.orderId, type: payload.type, status: 'acceptance_skipped',
+          shopResolutionSource: DidiOrderWebhookShopResolutionSource.payload, remoteShopValidated: false,
+          acceptedCount: 0, confirmationCalls: 0, sourceTimestamp: payload.sourceTimestamp,
+          orderPriceMinor: payload.orderPriceMinor, realPriceMinor: payload.realPriceMinor,
+          realPayPriceMinor: payload.realPayPriceMinor,
+        },
+        select: { id: true, appShopId: true, didiShopId: true },
+      });
+      return { ...created, deduplicated: false };
+    } catch (error) {
+      if (!isUniqueConstraintError(error)) throw error;
+      const concurrent = await this.prisma.didiOrderWebhookEvent.findUnique({ where, select });
+      if (!concurrent) throw new Error('Order event disappeared after a concurrent reception');
+      return existingResult(concurrent);
+    }
+  }
   private async claimEvent(
     applicationId: string,
     shopId: string | null,
@@ -1528,7 +1593,9 @@ export class DidiOrderWebhooksService {
       const ambiguousRetryBefore = new Date(
         Date.now() - DIDI_ORDER_WEBHOOK_SECOND_ACCEPTANCE_DELAY_MS,
       );
-      const reclaimableWhere = existing.status === 'failed'
+      const reclaimableWhere = existing.status === 'acceptance_skipped'
+        ? { id: existing.id, status: 'acceptance_skipped' as const, acceptedCount: 0, confirmationCalls: 0 }
+        : existing.status === 'failed'
         ? {
             id: existing.id,
             status: 'failed' as const,

@@ -168,6 +168,7 @@ export interface Application {
 
 export interface ApplicationOrderWebhook {
   enabled: boolean;
+  autoAccept: boolean;
   url: string | null;
   createdAt: string | null;
   rotatedAt: string | null;
@@ -272,7 +273,7 @@ export interface ApplicationShopInventoryShop {
   fetchedAt: string;
 }
 
-export type DidiOrderWebhookEventOutcome = 'processing' | 'accepted' | 'deduplicated' | 'rejected' | 'failed';
+export type DidiOrderWebhookEventOutcome = 'processing' | 'accepted' | 'acceptance_skipped' | 'deduplicated' | 'rejected' | 'failed';
 export type DidiOrderWebhookEventStatus = DidiOrderWebhookEventOutcome;
 export type DidiOrderWebhookProfitMode = 'fixed_mxn' | 'percentage';
 export type DidiOrderWebhookShopResolutionSource = 'local' | 'inventory' | 'remote' | 'payload';
@@ -351,6 +352,7 @@ export interface DidiOrderWebhookEvent {
 }
 
 export interface DidiOrderWebhookEventSummary {
+  acceptance_skipped: number;
   total: number;
   accepted: number;
   failed: number;
