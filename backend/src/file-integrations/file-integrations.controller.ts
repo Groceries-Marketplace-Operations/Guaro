@@ -9,6 +9,7 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { JwtUser } from '../auth/types/jwt-user.interface';
 import { PrismaService } from '../prisma/prisma.service';
 import { UpsertFileIntegrationRuleDto } from './dto/upsert-file-integration-rule.dto';
+import { dictionaryReport } from './sftp-dictionary-report';
 import { FileIntegrationsService } from './file-integrations.service';
 import { StockOverrideRule, transformSorianaStock } from './stock-transform.util';
 import { parseStockListFilters, parseStockPage, StockControlItemService } from './stock-control-item.service';
@@ -124,7 +125,7 @@ export class FileIntegrationsController {
       },
       orderBy: { name: 'asc' },
     });
-    return accounts.map(({ dictionarySnapshot, ...account }) => ({ ...account, snapshot: dictionarySnapshot?.report ?? null }));
+    return accounts.map(({ dictionarySnapshot, ...account }) => ({ ...account, snapshot: dictionaryReport(dictionarySnapshot?.report ?? null) }));
   }
 
   @Get('stock-capabilities')

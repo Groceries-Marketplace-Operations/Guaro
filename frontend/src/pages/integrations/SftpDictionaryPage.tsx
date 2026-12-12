@@ -29,7 +29,7 @@ function status(e: Entry) {
       return 'Directorio inspeccionado';
   }
 }
-function Structure({ v, index }: { v: Variant; index: number }) {
+function Structure({ v, index, reference }: { v: Variant; index: number; reference?: Variant }) {
   return (
     <details className="sftp-variant" open={index === 0}>
       <summary>
@@ -68,7 +68,8 @@ function Structure({ v, index }: { v: Variant; index: number }) {
             <thead>
               <tr>
                 <th>Posición</th>
-                <th>Campo</th>
+                <th>{v.hasHeader === false ? 'Campo por posición' : 'Campo observado'}</th>
+                {reference && <th>Campo en YZAPromoProd</th>}
                 <th>Valores observados</th>
               </tr>
             </thead>
@@ -77,6 +78,7 @@ function Structure({ v, index }: { v: Variant; index: number }) {
                 <tr key={i}>
                   <td>{i + 1}</td>
                   <td>{c.name ? <code>{c.name}</code> : 'Sin identificar'}</td>
+                  {reference && <td><code>{reference.columns[i]?.name ?? '—'}</code></td>}
                   <td>{c.types.join(', ') || 'Sin datos'}</td>
                 </tr>
               ))}
@@ -96,7 +98,7 @@ function Structure({ v, index }: { v: Variant; index: number }) {
     </details>
   );
 }
-function FamilyView({ family: f, accountName }: { family: Family; accountName: string }) {
+function FamilyView({ family: f, accountName, promoReference }: { family: Family; accountName: string; promoReference?: Variant }) {
   const h = f.frequency;
   const interval =
     h.medianMinutes === null
@@ -109,7 +111,7 @@ function FamilyView({ family: f, accountName }: { family: Family; accountName: s
       <h3 className="sftp-pattern">{f.pattern}</h3>
       <p>
         {number(f.count)} archivos en el listado · {f.variants.length}{' '}
-        {f.variants.length === 1 ? 'estructura observada' : 'estructuras observadas'}
+        {f.variants.length === 1 ? 'estructura mostrada' : 'estructuras mostradas'}
       </p>
       <h4>Frecuencia observada</h4>
       <dl className="sftp-facts">
@@ -144,11 +146,12 @@ function FamilyView({ family: f, accountName }: { family: Family; accountName: s
       )}
       <h4>Estructuras encontradas</h4>
       <p className="text-muted">
-        El estándar se contrasta con las plantillas de precios y promociones de DiDi por separador, orden y
-        significado de los campos. Los esquemas sin referencia suficiente quedan por verificar.
+        {f.variants.some(v => v.format === 'didi_promotions') || /promo|oferta|offer/i.test(f.pattern)
+          ? 'Las promociones se comparan con el CSV de YZAPromoProd. Tiene 14 campos separados por barra vertical (|). Se admiten nombres equivalentes y archivos sin encabezado cuando coinciden el orden y los tipos de datos.'
+          : 'Para precios y stock se comprueba la plantilla de seis campos. Los esquemas sin referencia suficiente quedan por verificar.'}
       </p>
       {f.variants.map((v, i) => (
-        <Structure key={i} v={v} index={i} />
+        <Structure key={i} v={v} index={i} reference={v.format === 'didi_promotions' ? promoReference : undefined} />
       ))}
       {accountName === 'Cencosud' && f.pattern.startsWith('DJ_PVP_DIDI_') && (
         <details className="sftp-evidence">
@@ -267,12 +270,16 @@ export default function SftpDictionaryPage() {
     [familyKey, setFamilyKey] = useState('');
   const entries = query.data ?? [],
     needle = normalize(search.trim());
+  const promoReference = entries.find(e => e.name === 'YZAPromoProd')?.snapshot?.families
+    ?.filter(f => /^promocionesdidi_.*\.csv$/i.test(f.pattern))
+    .flatMap(f => f.variants)
+    .find(v => v.format === 'didi_promotions' && v.hasHeader === true);
   const filtered = entries
     .map((e) => {
       const accountMatch = normalize([e.name, e.brand?.brandName].join(' ')).includes(needle);
-      const families = (e.snapshot?.families ?? []).filter(
-        (f) =>
-          (format === 'all' || formatsOf([f]).includes(format)) &&
+      const families = (e.snapshot?.families ?? [])
+        .map((f) => format === 'all' ? f : { ...f, variants: f.variants.filter((v) => v.format === format) })
+        .filter((f) => (format === 'all' || f.variants.length > 0) &&
           (accountMatch ||
             normalize(
               [f.pattern, ...f.variants.flatMap((v) => v.columns.map((c) => c.name ?? ''))].join(' '),
@@ -285,8 +292,7 @@ export default function SftpDictionaryPage() {
           families.length > 0 ||
           (accountMatch &&
             !e.snapshot?.families?.length &&
-            format !== 'didi_standard' &&
-            format !== 'custom'),
+            (format === 'all' || format === 'unverified')),
       };
     })
     .filter((r) => r.visible);
@@ -421,7 +427,7 @@ export default function SftpDictionaryPage() {
                             ))}
                           </select>
                         </label>
-                        <FamilyView key={e.id + family.pattern} family={family} accountName={e.name} />
+                        <FamilyView key={e.id + family.pattern} family={family} accountName={e.name} promoReference={promoReference} />
                       </>
                     ) : (
                       <p>

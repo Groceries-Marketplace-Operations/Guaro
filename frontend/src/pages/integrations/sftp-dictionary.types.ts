@@ -1,6 +1,7 @@
-export type Format = 'didi_standard' | 'custom' | 'unverified';
+export type Format = 'didi_standard' | 'didi_promotions' | 'custom' | 'unverified';
 export const formatName: Record<Format, string> = {
-  didi_standard: 'Estándar DiDi',
+  didi_standard: 'Precios y stock · estándar DiDi',
+  didi_promotions: 'Promociones · referencia YZAPromoProd',
   custom: 'Custom',
   unverified: 'Por verificar',
 };

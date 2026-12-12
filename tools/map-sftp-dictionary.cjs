@@ -4,21 +4,22 @@
 const path = require('node:path');
 const { posix } = path;
 const PRICE = ['app_shop_id', 'upc', 'sales_price', 'price_without_discount', 'reference_price', 'stock'];
+// Ordered header observed in the YZAPromoProd promotions CSV.
 const PROMO = [
-  'shopid',
-  'activityid',
-  'activityname',
-  'startdate',
-  'enddate',
-  'activitytype',
-  'skuid',
-  'discountamount',
-  'discountpercentage',
-  'buynum',
-  'getnum',
-  'bxgy_x',
-  'bxgy_y',
-  'activityaction',
+  'ShopId',
+  'activityId',
+  'activityDesc',
+  'startDate',
+  'endDate',
+  'activityType',
+  'sku',
+  'discountAmount',
+  'discountPercentage',
+  'MxN_N',
+  'MxN_M',
+  'BXGY_X',
+  'BXGY_Y',
+  'activityActionType',
 ];
 const norm = (text) =>
   text
@@ -28,18 +29,20 @@ const norm = (text) =>
     .replace(/\p{M}/gu, '')
     .replace(/[^a-z0-9]/g, '');
 const promoAliases = {
+  activityname: 'activitydesc',
   activitttype: 'activitytype',
   activitytye: 'activitytype',
-  sku: 'skuid',
-  upc: 'skuid',
-  appitemid: 'skuid',
+  skuid: 'sku',
+  upc: 'sku',
+  appitemid: 'sku',
   discamount: 'discountamount',
   discpercentage: 'discountpercentage',
   discountperc: 'discountpercentage',
-  mxnn: 'buynum',
-  mxnm: 'getnum',
+  buynum: 'mxnn',
+  getnum: 'mxnm',
   finaldiscountedprice: 'bxgyy',
-  action: 'activityaction',
+  activityaction: 'activityactiontype',
+  action: 'activityactiontype',
   storeid: 'shopid',
 };
 const dt = (value) => (value > 0 && Number.isFinite(value) ? new Date(value).toISOString() : null);
@@ -111,13 +114,7 @@ const priceAliases = {
   pricewithdiscount: 'salesprice',
 };
 const isPriceHeader = (keys) => keys.map((k) => priceAliases[k] ?? k).join() === PRICE.map(norm).join();
-const isPromoHeader = (keys) =>
-  keys
-    .map(
-      (k) =>
-        ({ activitydesc: 'activityname', activityactiontype: 'activityaction' })[k] ?? promoAliases[k] ?? k,
-    )
-    .join() === PROMO.map(norm).join();
+const isPromoHeader = (keys) => keys.map(k => promoAliases[k] ?? k).join() === PROMO.map(norm).join();
 function unknown(reason, encoding = null) {
   return { format: 'unverified', reason, encoding, delimiter: null, hasHeader: null, columns: [], rows: 0 };
 }
@@ -178,7 +175,6 @@ function tableProfile(rows, sep, encoding, pattern) {
     );
   const matchesPromo =
     !header &&
-    /^promocionesdidi/i.test(pattern) &&
     width === 14 &&
     data.length &&
     data.every(
@@ -195,7 +191,8 @@ function tableProfile(rows, sep, encoding, pattern) {
   const price = isPriceHeader(keys) || matchesPrices,
     promo = isPromoHeader(keys) || matchesPromo;
   const standard = sep === '|' && consistent && (price || promo);
-  let format = standard ? 'didi_standard' : 'custom';
+  let format = 'custom';
+  if (standard) format = promo ? 'didi_promotions' : 'didi_standard';
   if (
     !header &&
     !standard &&
@@ -207,7 +204,7 @@ function tableProfile(rows, sep, encoding, pattern) {
   const hasReference = /precio|promo|oferta|ofertas|offer|inventory|pvp|procesed/i.test(pattern);
   if (!standard && !hasReference && !price && !promo) format = 'unverified';
   const reason = standard
-    ? (price ? 'Plantilla de precios y stock' : 'Plantilla de promociones') +
+    ? (price ? 'Plantilla de precios y stock' : 'Plantilla de promociones de YZAPromoProd') +
       (header
         ? ' · encabezado y orden reconocidos.'
         : ' · posiciones y tipos compatibles en las filas leídas.')

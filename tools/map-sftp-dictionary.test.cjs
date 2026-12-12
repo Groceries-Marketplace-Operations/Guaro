@@ -71,3 +71,19 @@ test('lists nested operating folders, ignores hidden backups and retains two lay
   assert.equal(out.families[0].count, 2);
   assert.deepEqual(out.families[0].variants.map((v) => v.format).sort(), ['custom', 'didi_standard']);
 });
+
+const yzaHeader = 'ShopId|activityId|activityDesc|startDate|endDate|activityType|sku|discountAmount|discountPercentage|MxN_N|MxN_M|BXGY_X|BXGY_Y|activityActionType';
+const yzaRow = '001|P001|Oferta|2026-12-01|2026-12-15|2|0070012345678||10|||||1';
+test('recognizes YZAPromoProd promotions by ordered structure with or without a header', () => {
+  const data = yzaHeader + '\n' + yzaRow;
+  assert.equal(parse(data, 'export.csv').format, 'didi_promotions');
+  const headerless = parse(yzaRow, 'promocionesdidi_001_20261211.csv');
+  assert.equal(headerless.format, 'didi_promotions');
+  assert.equal(parse(yzaRow, 'export_001.csv').format, 'didi_promotions');
+  assert.deepEqual(headerless.columns.map(c => c.name), yzaHeader.split('|'));
+  const aliases = 'shopid|activityid|activityname|startdate|enddate|activitttype|skuid|discountamount|discountpercentage|buynum|getnum|bxgy_x|final_discounted_price|activityaction';
+  assert.equal(parse(aliases + '\n' + yzaRow, 'promocionesdidi.csv').format, 'didi_promotions');
+  assert.equal(parse(data.replace('activityId|activityDesc','activityDesc|activityId'), 'promocionesdidi.csv').format, 'custom');
+  assert.equal(parse(data.replaceAll('|',';'), 'promocionesdidi.csv').format, 'custom');
+  assert.equal(parse(yzaRow.slice(0,-1)+'x','promocionesdidi.csv').format, 'unverified');
+});
