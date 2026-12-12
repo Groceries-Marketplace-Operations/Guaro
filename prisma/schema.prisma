@@ -226,6 +226,7 @@ enum DidiOrderWebhookShopResolutionSource {
 }
 
 enum DidiOrderWebhookForwardDeliveryStatus {
+  unconfirmed
   queued
   processing
   delivered
@@ -1296,6 +1297,8 @@ model DidiOrderWebhookRequest {
 }
 
 model DidiOrderWebhookForwardTarget {
+  timeoutSeconds Int @default(5) @map("timeout_seconds")
+  retryOnNoResponse Boolean @default(true) @map("retry_on_no_response")
   id            String   @id @default(uuid()) @db.Uuid
   applicationId String   @unique @map("application_id") @db.Uuid
   enabled       Boolean  @default(true)
