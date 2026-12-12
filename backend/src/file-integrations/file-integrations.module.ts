@@ -35,6 +35,7 @@ import { UpcActivityPriceController } from './upc-activity-price.controller';
 import { UpcActivityPriceProcessor } from './upc-activity-price.processor';
 import { UpcActivityPriceScheduler } from './upc-activity-price.scheduler';
 import { UpcActivityPriceService } from './upc-activity-price.service';
+import { PromoManagerPermissionGuard } from './promo-manager-permission.guard';
 import { PromoManagerAccessController } from './promo-manager-access.controller';
 import { PromoManagerProxyController } from './promo-manager-proxy.controller';
 import { StockControlItemService } from './stock-control-item.service';
@@ -55,6 +56,7 @@ import { SftpProcessingRetentionService } from './sftp-processing-retention.serv
   ],
   controllers: [FileIntegrationsController, PromotionApiController, PromoManagerAccessController, PromoManagerProxyController, BrandPromotionsController, TargetedMenuController, MenuCopyController, OfferMenuUploadController, MassiveRtboController, DidiStoreBindingsController, UpcActivityPriceController],
   providers: [
+    PromoManagerPermissionGuard,
     FileIntegrationsService,
     StockControlItemService,
     FileIntegrationProcessor,

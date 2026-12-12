@@ -1,0 +1,46 @@
+.brand-directory { container-type: inline-size; }
+.brand-directory .page-header { align-items: center; margin-bottom: 18px; }
+.brand-directory-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; }
+.brand-directory-toolbar, .brand-directory-advanced { display: grid; align-items: end; gap: 12px; padding: 16px 18px; }
+.brand-directory-toolbar { grid-template-columns: minmax(180px, 2.5fr) minmax(125px, 1fr) minmax(110px, .8fr) auto; }
+.brand-directory-advanced { grid-template-columns: repeat(3, minmax(0, 1fr)); padding-top: 0; }
+.brand-directory-advanced[hidden] { display: none; }
+.brand-directory-toolbar label, .brand-directory-advanced label { display: grid; min-width: 0; gap: 5px; font-size: .76rem; font-weight: 600; color: var(--text-secondary); }
+.brand-directory-toolbar .form-select, .brand-directory-advanced .form-select, .brand-search-field input { width: 100%; height: 38px; margin: 0; border: 1px solid var(--border-strong); border-radius: 8px; background-color: var(--surface); color: var(--text-primary); font: inherit; font-weight: 400; font-size: .84rem; }
+.brand-search-input { position: relative; }
+.brand-search-field svg { width: 15px; height: 15px; position: absolute; top: 11px; left: 12px; pointer-events: none; color: var(--text-muted); }
+.brand-search-field input { padding: 0 12px 0 35px; }
+.brand-filter-toggle { min-height: 38px; white-space: nowrap; }
+.brand-filter-toggle svg { width: 17px; height: 17px; }
+.brand-filter-toggle b, .brand-filter-chip { border-radius: 5px; color: var(--orange-dark); background: var(--orange-muted); }
+.brand-filter-toggle b { padding: 1px 5px; }
+.brand-directory-applied { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; padding: 0 18px 12px; }
+.brand-filter-chip, .brand-clear { border: 0; cursor: pointer; padding: 4px 8px; font: inherit; font-size: .75rem; }
+.brand-filter-chip { display: inline-flex; align-items: center; gap: 6px; }
+.brand-clear { background: transparent; color: var(--text-secondary); text-decoration: underline; }
+.brand-table-scroll { overflow-x: auto; border-top: 1px solid var(--border); }
+.brand-table-scroll table { width: 100%; }
+.brand-table-scroll th { white-space: nowrap; }
+.brand-table-scroll :is(th, td) { padding: 10px 12px; }
+.brand-directory-row { cursor: pointer; }
+.brand-identity { min-width: 160px; }
+.brand-identity a { color: var(--text-primary); font-weight: 650; }
+.brand-identity a:hover, .brand-identity a:focus-visible { color: var(--orange-dark); text-decoration: underline; }
+.brand-identity small { display: block; margin-top: 3px; color: var(--text-muted); font: .71rem ui-monospace, monospace; }
+.brand-tier { display: inline-block; padding: 2px 7px; border-radius: 5px; font-size: .71rem; font-weight: 700; }
+.brand-table-scroll th:last-child, .brand-shop-count { text-align: right; font-variant-numeric: tabular-nums; }
+.brand-table-scroll td.brand-state { padding: 32px 18px; text-align: center; color: var(--text-secondary); }
+.brand-directory-panel .app-paginator { flex-wrap: wrap; }
+.brand-directory-panel .app-paginator > div { flex-wrap: wrap; }
+@container (max-width: 680px) {
+  .brand-directory-toolbar { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .brand-search-field { grid-column: 1; grid-row: 1; }
+  .brand-filter-toggle { grid-column: 2; grid-row: 1; justify-self: end; }
+  .brand-directory-advanced { grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); }
+  .brand-table-scroll table, .brand-table-scroll tbody { display: block; }
+  .brand-table-scroll thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .brand-directory-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 12px; padding: 12px 16px; }
+  .brand-table-scroll .brand-directory-row td { display: block; min-width: 0; padding: 0; border: 0; text-align: left; overflow-wrap: anywhere; }
+  .brand-directory-row td[data-label]::before { content: attr(data-label); display: block; color: var(--text-muted); font-size: .69rem; }
+  .brand-directory-row .brand-identity { grid-column: 1 / -1; }
+}

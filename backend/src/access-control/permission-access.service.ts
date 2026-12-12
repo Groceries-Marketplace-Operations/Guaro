@@ -73,7 +73,7 @@ export class PermissionAccessService {
     for (const row of overrides) if (!row.allowed) effective.delete(row.permission);
   }
 
-  private withMandatoryPermissions(roles: AccountRole[], permissions: string[]) {
+  withMandatoryPermissions(roles: AccountRole[], permissions: string[]) {
     const effective = new Set(permissions);
     if (roles.includes(AccountRole.admin)) effective.add('task_types.manage');
     return [...effective];
