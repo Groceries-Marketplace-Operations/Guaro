@@ -107,11 +107,13 @@ export class FileIntegrationsController {
       where: { deletedAt: null },
       select: {
         id: true, name: true, active: true,
+        dictionarySnapshot: { select: { report: true } },
+        offerMenuUploadRules: { where: { deletedAt: null }, select: { id: true, name: true, active: true, filePattern: true, scheduleHours: true, timezone: true } },
         brand: { select: { brandName: true } },
         fileIntegrationRules: {
           where: { deletedAt: null },
           select: { id: true, name: true, kind: true, active: true, filePattern: true,
-            intervalMinutes: true, dailyTime: true, timezone: true, nextRunAt: true, lastRunAt: true },
+            intervalMinutes: true, dailyTime: true, stockRunTimes: true, timezone: true, nextRunAt: true, lastRunAt: true },
           orderBy: { name: 'asc' },
         },
         sftpApiRules: {
@@ -122,33 +124,7 @@ export class FileIntegrationsController {
       },
       orderBy: { name: 'asc' },
     });
-    return accounts.map(account => {
-      const soriana = account.name.trim().toLowerCase() === 'soriana';
-      const cencosud = account.name.trim().toLowerCase() === 'cencosud';
-      return {
-        ...account,
-        format: soriana ? 'didi_standard' : cencosud ? 'custom' : 'unverified',
-        observedArrival: soriana ? {
-          period: '30 nov.–2 dic. 2026', timezone: 'America/Mexico_City',
-          summary: 'Tres lotes diarios observados, alrededor de las 05:00, 11:00 y 17:00.',
-        } : cencosud ? {
-          period: '1–2 dic. 2026', timezone: 'America/Bogota',
-          summary: 'Archivos nuevos en cada hora de la jornada, aproximadamente de 05:00 a 17:00; la hora exacta varía.',
-        } : null,
-        observed: soriana ? {
-          file: 'preciosdidi_suc_1034_20261202_2.csv', date: '2026-12-02',
-          delimiter: '|', hasHeader: true,
-          columns: ['app_shop_id', 'upc', 'sales_price', 'price_without_discount', 'reference_price', 'stock'],
-          notes: 'El stock está en la columna 6. Se inspeccionó un archivo en modo de solo lectura.',
-        } : cencosud ? {
-          file: 'DJ_PVP_DIDI_02122026_164829_0103.csv', date: '2026-12-02',
-          delimiter: '|', hasHeader: false,
-          columns: ['unknown', 'upc', 'item_code', 'app_shop_id', 'store_name', 'activity_price',
-            'other', 'stock', 'other', 'price', 'empty', 'empty'],
-          notes: 'La muestra no tiene encabezado, aunque la regla SFTP a API está configurada con encabezado. Verifica esta diferencia antes de cambiar el mapeo.',
-        } : null,
-      };
-    });
+    return accounts.map(({ dictionarySnapshot, ...account }) => ({ ...account, snapshot: dictionarySnapshot?.report ?? null }));
   }
 
   @Get('stock-capabilities')

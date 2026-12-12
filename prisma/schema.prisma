@@ -858,7 +858,17 @@ model ApplicationShopInventoryShop {
   @@map("application_shop_inventory_shop")
 }
 
+model SftpDictionarySnapshot {
+  accountId String @id @db.Uuid @map("account_id")
+  checkedAt DateTime @map("checked_at") @db.Timestamptz
+  report Json
+  account SftpApplication @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@map("sftp_dictionary_snapshot")
+}
+
 model SftpApplication {
+  dictionarySnapshot SftpDictionarySnapshot?
   sftpApiRules SftpApiRule[]
   id           String        @id @default(uuid()) @db.Uuid
   name         String
