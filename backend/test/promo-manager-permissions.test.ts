@@ -12,7 +12,10 @@ import { PromoManagerAccessController } from '../src/file-integrations/promo-man
 import { PromoManagerPermissionGuard } from '../src/file-integrations/promo-manager-permission.guard';
 import { PromoManagerProxyController } from '../src/file-integrations/promo-manager-proxy.controller';
 
-for (const controller of [PromoManagerAccessController, PromoManagerProxyController]) {
+for (const [controller, handler] of [
+  [PromoManagerAccessController, PromoManagerAccessController.prototype.access],
+  [PromoManagerProxyController, PromoManagerProxyController.prototype.proxy],
+] as const) {
   test(controller.name + ' requires authentication, administrator role and permission to send promotions', async () => {
     assert.deepEqual(Reflect.getMetadata(GUARDS_METADATA, controller), [JwtAuthGuard, RolesGuard, PromoManagerPermissionGuard]);
     for (const role of [AccountRole.bpo, AccountRole.admin, AccountRole.super_admin]) {
@@ -23,7 +26,7 @@ for (const controller of [PromoManagerAccessController, PromoManagerProxyControl
         } } as PermissionAccessService;
         const context = {
           getClass: () => controller,
-          getHandler: () => controller === PromoManagerAccessController ? controller.prototype.access : controller.prototype.proxy,
+          getHandler: () => handler,
           switchToHttp: () => ({ getRequest: () => ({ user: { roles: [role] } }) }),
         } as unknown as ExecutionContext;
         const allowed = await new RolesGuard(new Reflector(), access).canActivate(context)
