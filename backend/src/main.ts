@@ -9,6 +9,11 @@ import { enableSystemCertificateAuthorities } from './common/system-ca.util';
 import { WebhookSenderService } from './webhooks/webhook-sender.service';
 
 async function bootstrap() {
+  // Older production environments still configure the legacy public path.
+  // The OAuth provider callback is independently configured and remains valid.
+  if (process.env.FRONTEND_URL && /\/guaro\/?$/.test(process.env.FRONTEND_URL)) {
+    process.env.FRONTEND_URL = process.env.FRONTEND_URL.replace(/\/guaro\/?$/, '/tequila');
+  }
   const systemCertificateCount = enableSystemCertificateAuthorities();
   if (systemCertificateCount > 0) {
     console.log(`TLS: ${systemCertificateCount} system certificate authorities enabled`);

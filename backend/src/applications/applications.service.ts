@@ -46,7 +46,7 @@ export class ApplicationsService {
 
   constructor(private prisma: PrismaService, config: ConfigService) {
     this.encKey = config.getOrThrow('APP_SECRET_ENCRYPTION_KEY');
-    this.frontendUrl = config.get<string>('FRONTEND_URL', 'http://localhost:5173/guaro').replace(/\/+$/, '');
+    this.frontendUrl = config.get<string>('FRONTEND_URL', 'http://localhost:5173/tequila').replace(/\/+$/, '');
     this.production = config.get<string>('NODE_ENV') === 'production';
   }
 

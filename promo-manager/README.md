@@ -4,8 +4,8 @@ Esta carpeta conserva la lógica de la herramienta local de promociones: lectura
 
 ## Acceso y datos
 
-- Interfaz: **Custom integrations → Gestor de promociones**, o `/guaro/promo-manager/index.html`.
-- API pública: `/guaro/api/promo-manager/*`. Caddy la envía al backend de Tequila; el proxy Nest exige JWT y rol `admin` o `super_admin`, y reenvía a `promo-manager:5373/api/*` en la red interna. El token de sesión no se reenvía al servicio de promociones.
+- Interfaz: **Custom integrations → Gestor de promociones**, o `/tequila/promo-manager/index.html`.
+- API pública: `/tequila/api/promo-manager/*`. Caddy la envía al backend de Tequila; el proxy Nest exige JWT y rol `admin` o `super_admin`, y reenvía a `promo-manager:5373/api/*` en la red interna. El token de sesión no se reenvía al servicio de promociones.
 - Las cuentas SFTP, tiendas y secretos de aplicación se consultan en PostgreSQL de Tequila mediante el script `scripts/remote-soriana-sftp.cjs` ejecutado **dentro del contenedor de promociones**. No se copian `.env`, llaves SSH ni el inventario local de tiendas al repositorio o a la imagen.
 - `stores.json` contiene los parámetros generales y `stores: []`. Al cargar `/api/config`, el catálogo real se obtiene de las cuentas SFTP y marcas activas de Tequila. Si esa consulta falla, el catálogo no muestra tiendas para evitar destinos obsoletos.
 - Los archivos de auditoría nuevos se guardan en el volumen Docker `promo_manager_output` (`/app/promo-manager/output`). Los ~624 MB de auditorías históricas de la herramienta local permanecen en la computadora original; no se incluyen en la imagen ni se eliminan.
