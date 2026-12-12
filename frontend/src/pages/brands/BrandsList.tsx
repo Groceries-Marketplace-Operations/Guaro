@@ -1,13 +1,14 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import Topbar from '../../components/layout/Topbar';
 import Modal from '../../components/ui/Modal';
 import Paginator from '../../components/ui/Paginator';
 import { brandsApi, applicationsApi, webhooksApi, appConfigApi } from '../../api';
 import type { AppConfigOption } from '../../types';
 import { useAuth } from '../../auth/AuthContext';
-import { useT } from '../../i18n';
+import './brand-directory.css';
+import { intlLocaleForLang, useLang, useT } from '../../i18n';
 import { hasPermission } from '../../auth/permissions';
 import type { Brand, Country, KaType, MenuIntegration, PickingMode, PaymentMode, Paginated, Application, Webhook } from '../../types';
 
@@ -41,29 +42,20 @@ const KA_STYLE: Record<KaType, { background: string; color: string }> = {
   SME: { background: 'var(--green-bg)',     color: 'var(--green-text)' },
 };
 
-function FilterChip({ label, onRemove }: { label: string; onRemove: () => void }) {
-  return (
-    <span style={{
-      display: 'inline-flex', alignItems: 'center', gap: 4,
-      padding: '2px 8px 2px 10px', borderRadius: 999,
-      background: 'var(--accent)', color: 'var(--text-on-accent)',
-      fontSize: '0.72rem', fontWeight: 600,
-    }}>
-      {label}
-      <button onClick={onRemove} style={{
-        background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-on-accent)',
-        padding: 0, display: 'flex', alignItems: 'center', opacity: 0.8,
-      }}>
-        <XIcon />
-      </button>
-    </span>
-  );
+const directoryCopy = {
+  en: { filters: 'More filters', error: 'Could not load brands.' },
+  es: { filters: 'Más filtros', error: 'No se pudieron cargar las marcas.' },
+  'zh-CN': { filters: '更多筛选', error: '无法加载品牌。' },
+};
+const headers = ['colBrand', 'colCountry', 'colType', 'colMenu', 'colPicking', 'colPayment', 'colOp', 'colShops'];
+function displayValue(value?: string | null) {
+  if (!value) return '—';
+  return value.replace(/_/g, ' ').replace(/\b(api|sftp|bapp|dapp|qr)\b/gi, part => part.toUpperCase());
+}
+function selectedValue<T extends string>(value: string | null, options: readonly T[]): T | '' {
+  return options.find(option => option === value) ?? '';
 }
 
-function pill(val?: string | null) {
-  if (!val) return <span className="text-muted">—</span>;
-  return <span style={{ fontSize: '0.7rem', padding: '1px 7px', borderRadius: 999, background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-secondary)' }}>{val.replace(/_/g, ' ')}</span>;
-}
 
 export default function BrandsList() {
   const nav = useNavigate();
@@ -73,15 +65,36 @@ export default function BrandsList() {
   const isBpo = account?.roles.includes('bpo') && !account?.roles.includes('admin') && !account?.roles.includes('super_admin');
   const canCreateBrand = hasPermission(account, 'brands.create');
   const [open, setOpen] = useState(false);
-  const [q, setQ] = useState('');
-  const [dq, setDq] = useState('');
-  const [page, setPage] = useState(1);
-  const [myBrands, setMyBrands] = useState(false);
-  const [countryF, setCountryF] = useState<Country | ''>('');
-  const [kaF, setKaF]           = useState<KaType | ''>('');
-  const [menuF, setMenuF]       = useState<MenuIntegration | ''>('');
-  const [pickF, setPickF]       = useState<PickingMode | ''>('');
-  const [payF, setPayF]         = useState<PaymentMode | ''>();
+  const { lang } = useLang();
+  const locale = intlLocaleForLang(lang);
+  const regionNames = useMemo(() => new Intl.DisplayNames(locale, { type: 'region' }), [locale]);
+  const copy = directoryCopy[lang];
+  const [searchParams, setSearchParams] = useSearchParams();
+  const q = searchParams.get('q') ?? '';
+  const [dq, setDq] = useState(q.trim());
+  const [expanded, setExpanded] = useState(false);
+  const rawPage = Number(searchParams.get('page'));
+  const page = Number.isSafeInteger(rawPage) && rawPage > 0 && rawPage < 1000000 ? rawPage : 1;
+  const myBrands = Boolean(isBpo && searchParams.get('myBrands') === '1');
+  const countryF = selectedValue(searchParams.get('country'), COUNTRIES);
+  const kaF = selectedValue(searchParams.get('kaType'), KA_TYPES);
+  const menuF = selectedValue(searchParams.get('menuIntegration'), MENU_INTEGRATIONS);
+  const pickF = selectedValue(searchParams.get('pickingMode'), PICKING_MODES);
+  const payF = selectedValue(searchParams.get('paymentMode'), PAYMENT_MODES);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDq(q.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [q]);
+  function changeFilter(key: string, value: string) {
+    setSearchParams(previous => {
+      const next = new URLSearchParams(previous);
+      if (key !== 'page') next.delete('page');
+      if (!value || (key === 'page' && value === '1')) next.delete(key);
+      else next.set(key, value);
+      return next;
+    }, { replace: true });
+  }
+
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
   const [form, setForm] = useState({
@@ -114,13 +127,6 @@ export default function BrandsList() {
 
   const appsForCountry = applications.filter(a => a.country === form.country);
 
-  useEffect(() => {
-    const timer = setTimeout(() => { setDq(q); setPage(1); }, 300);
-    return () => clearTimeout(timer);
-  }, [q]);
-
-  const go = (fn: () => void) => () => { fn(); setPage(1); };
-
   const params = {
     page, limit: LIMIT,
     ...(dq       && { q: dq }),
@@ -132,7 +138,8 @@ export default function BrandsList() {
     ...(myBrands && { myBrands: true }),
   };
 
-  const { data: result, isLoading } = useQuery<Paginated<Brand>>({
+  const { data: result, isLoading, isError, refetch } = useQuery<Paginated<Brand>>({
+    enabled: dq === q.trim(),
     queryKey: ['brands', params],
     queryFn: () => brandsApi.list(params).then(r => r.data),
   });
@@ -177,23 +184,44 @@ export default function BrandsList() {
     } finally { setSaving(false); }
   };
 
-  const anyFilter = countryF || kaF || menuF || pickF || payF;
-  const clearFilters = () => { setCountryF(''); setKaF(''); setMenuF(''); setPickF(''); setPayF(''); setMyBrands(false); setPage(1); };
+  const filters = [
+    { key: 'country', value: countryF, options: COUNTRIES, label: t('pages.brandsList.colCountry'), all: t('pages.brandsList.allCountries') },
+    { key: 'kaType', value: kaF, options: KA_TYPES, label: t('pages.brandsList.colType'), all: t('pages.brandsList.allTypes') },
+    { key: 'menuIntegration', value: menuF, options: MENU_INTEGRATIONS, label: t('pages.brandsList.colMenu'), all: t('pages.brandsList.allMenus') },
+    { key: 'pickingMode', value: pickF, options: PICKING_MODES, label: t('pages.brandsList.colPicking'), all: t('pages.brandsList.allPickingModes') },
+    { key: 'paymentMode', value: payF, options: PAYMENT_MODES, label: t('pages.brandsList.colPayment'), all: t('pages.brandsList.allPayments') },
+  ];
+  function renderFilter(key: string) {
+    const filter = filters.find(item => item.key === key)!;
+    return <label><span>{filter.label}</span>
+      <select className="form-select" value={filter.value} onChange={event => changeFilter(key, event.target.value)}>
+        <option value="">{filter.all}</option>
+        {filter.options.map(value => <option key={value} value={value}>
+          {key === 'country' ? regionNames.of(value) : displayValue(value)}
+        </option>)}
+      </select>
+    </label>;
+  }
+  const anyFilter = Boolean(q || myBrands || filters.some(f => f.value));
+  const advancedCount = [menuF, pickF, payF].filter(Boolean).length;
+  const loading = isLoading || dq !== q.trim();
+
 
   return (
     <>
       <Topbar breadcrumb={[{ label: t('nav.brands') }]} />
-      <main className="main-content">
+      <main className="main-content brand-directory">
         <div className="page-header">
           <div className="page-header-info">
             <h1>{t('pages.brandsList.title')}</h1>
-            <p>{anyFilter ? t('pages.brandsList.subtitleFiltered').replace('{total}', String(total)) : t('pages.brandsList.subtitle').replace('{total}', String(total))}</p>
+            <p aria-live="polite">{loading ? t('common.loading') : isError ? '—' : t(anyFilter ? 'pages.brandsList.subtitleFiltered' : 'pages.brandsList.subtitle', { total: total.toLocaleString(locale) })}</p>
           </div>
           <div className="page-actions">
             {isBpo && (
               <button
                 className={`btn ${myBrands ? 'btn-primary' : 'btn-ghost'}`}
-                onClick={() => { setMyBrands(m => !m); setPage(1); }}
+                aria-pressed={myBrands}
+                onClick={() => changeFilter('myBrands', myBrands ? '' : '1')}
               >
                 {t('pages.brandsList.myBrands')}
               </button>
@@ -206,107 +234,65 @@ export default function BrandsList() {
           </div>
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 16 }}>
-          <div className="toolbar" style={{ marginBottom: 0 }}>
-            <div className="search-wrap">
-              <SearchIcon />
-              <input placeholder={t('pages.brandsList.searchPlaceholder')} value={q} onChange={e => setQ(e.target.value)} />
-            </div>
-            {anyFilter && (
-              <button className="btn btn-ghost btn-sm" onClick={clearFilters}
-                style={{ display: 'flex', alignItems: 'center', gap: 4, color: 'var(--text-muted)' }}>
-                <XIcon /> {t('pages.brandsList.clearFilters')}
-              </button>
-            )}
+        <section className="brand-directory-panel" aria-label={t('pages.brandsList.title')}>
+          <div className="brand-directory-toolbar">
+            <label className="brand-search-field">
+              <span>{t('common.search')}</span>
+              <span className="brand-search-input"><SearchIcon /><input type="search" placeholder={t('pages.brandsList.searchPlaceholder')}
+                value={q} onChange={event => changeFilter('q', event.target.value)} /></span>
+            </label>
+            {renderFilter('country')}
+            {renderFilter('kaType')}
+            <button type="button" className="btn btn-ghost brand-filter-toggle" aria-expanded={expanded}
+              aria-controls="brand-advanced-filters" onClick={() => setExpanded(value => !value)}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                <path d="M3 7h10m5 0h3M3 17h3m5 0h10"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/>
+              </svg>{copy.filters}{advancedCount > 0 && <b>{advancedCount}</b>}
+            </button>
           </div>
-
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <select className="form-select" style={{ flex: '0 0 auto', minWidth: 120 }} value={countryF}
-              onChange={e => go(() => setCountryF(e.target.value as Country | ''))()}>
-              <option value="">{t('pages.brandsList.allCountries')}</option>
-              {COUNTRIES.map(c => <option key={c} value={c}>{COUNTRY_EMOJI[c]} {c}</option>)}
-            </select>
-            <select className="form-select" style={{ flex: '0 0 auto', minWidth: 120 }} value={kaF}
-              onChange={e => go(() => setKaF(e.target.value as KaType | ''))()}>
-              <option value="">{t('pages.brandsList.allTypes')}</option>
-              {KA_TYPES.map(k => <option key={k} value={k}>{k}</option>)}
-            </select>
-            <select className="form-select" style={{ flex: '0 0 auto', minWidth: 150 }} value={menuF}
-              onChange={e => go(() => setMenuF(e.target.value as MenuIntegration | ''))()}>
-              <option value="">{t('pages.brandsList.allMenus')}</option>
-              {MENU_INTEGRATIONS.map(m => <option key={m} value={m}>{m.replace(/_/g, ' ')}</option>)}
-            </select>
-            <select className="form-select" style={{ flex: '0 0 auto', minWidth: 180 }} value={pickF}
-              onChange={e => go(() => setPickF(e.target.value as PickingMode | ''))()}>
-              <option value="">{t('pages.brandsList.allPickingModes')}</option>
-              {PICKING_MODES.map(p => <option key={p} value={p}>{p.replace(/_/g, ' ')}</option>)}
-            </select>
-            <select className="form-select" style={{ flex: '0 0 auto', minWidth: 160 }} value={payF}
-              onChange={e => go(() => setPayF(e.target.value as PaymentMode | ''))()}>
-              <option value="">{t('pages.brandsList.allPayments')}</option>
-              {PAYMENT_MODES.map(p => <option key={p} value={p}>{p.replace(/_/g, ' ')}</option>)}
-            </select>
+          <div id="brand-advanced-filters" className="brand-directory-advanced" hidden={!expanded}>
+            {renderFilter('menuIntegration')}{renderFilter('pickingMode')}{renderFilter('paymentMode')}
           </div>
-
-          {anyFilter && (
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {countryF && <FilterChip label={`${COUNTRY_EMOJI[countryF]} ${countryF}`} onRemove={go(() => setCountryF(''))} />}
-              {kaF      && <FilterChip label={kaF} onRemove={go(() => setKaF(''))} />}
-              {menuF    && <FilterChip label={menuF.replace(/_/g, ' ')} onRemove={go(() => setMenuF(''))} />}
-              {pickF    && <FilterChip label={pickF.replace(/_/g, ' ')} onRemove={go(() => setPickF(''))} />}
-              {payF     && <FilterChip label={payF.replace(/_/g, ' ')} onRemove={go(() => setPayF(''))} />}
-            </div>
-          )}
-        </div>
-
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>{t('pages.brandsList.colBrand')}</th>
-                <th>{t('pages.brandsList.colId')}</th>
-                <th>{t('pages.brandsList.colCountry')}</th>
-                <th>{t('pages.brandsList.colType')}</th>
-                <th>{t('pages.brandsList.colMenu')}</th>
-                <th>{t('pages.brandsList.colPicking')}</th>
-                <th>{t('pages.brandsList.colPayment')}</th>
-                <th>{t('pages.brandsList.colOp')}</th>
-                <th>{t('pages.brandsList.colShops')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {isLoading && (
-                <tr><td colSpan={9} style={{ padding: '20px 16px', color: 'var(--text-muted)' }}>{t('common.loading')}</td></tr>
-              )}
-              {!isLoading && brands.length === 0 && (
-                <tr><td colSpan={9}>
-                  <div className="empty-state">
-                    <h3>{t('pages.brandsList.noBrandsFound')}</h3>
-                    <p>{t('pages.brandsList.noBrandsHint')}</p>
-                  </div>
-                </td></tr>
-              )}
-              {brands.map(b => (
-                <tr key={b.id} style={{ cursor: 'pointer' }} onClick={() => nav(`/brands/${b.id}`)}>
-                  <td style={{ fontWeight: 600 }}>{b.brandName}</td>
-                  <td className="td-mono">{b.brandId}</td>
-                  <td>{COUNTRY_EMOJI[b.country]} {b.country}</td>
-                  <td>
-                    <span style={{ fontSize: '0.72rem', fontWeight: 700, padding: '2px 8px', borderRadius: 999, ...KA_STYLE[b.kaType] }}>
-                      {b.kaType}
-                    </span>
+          {anyFilter && <div className="brand-directory-applied">
+            {filters.filter(f => f.value).map(f => <button key={f.key} type="button" className="brand-filter-chip"
+              aria-label={t('pages.brandsList.clearFilters') + ' · ' + f.label + ' · ' + displayValue(f.value)}
+              onClick={() => changeFilter(f.key, '')}>{f.label} · {displayValue(f.value)} <XIcon /></button>)}
+            <button type="button" className="brand-clear" onClick={() => setSearchParams({}, { replace: true })}>{t('pages.brandsList.clearFilters')}</button>
+          </div>}
+          <div className="brand-table-scroll" aria-busy={loading}>
+            <table>
+              <thead><tr>
+                {headers.map(key => <th key={key} scope="col">{t('pages.brandsList.' + key)}</th>)}
+              </tr></thead>
+              <tbody>
+                {loading && <tr><td colSpan={8} className="brand-state">{t('common.loading')}</td></tr>}
+                {!loading && isError && <tr><td colSpan={8} className="brand-state" role="alert">
+                  {copy.error} <button type="button" className="btn btn-ghost btn-sm" onClick={() => void refetch()}>{t('pages.taskDetail.retry')}</button>
+                </td></tr>}
+                {!loading && !isError && brands.length === 0 && <tr><td colSpan={8} className="brand-state">
+                  <strong>{t('pages.brandsList.noBrandsFound')}</strong>
+                  {anyFilter && <p>{t('pages.brandsList.noBrandsHint')}</p>}
+                </td></tr>}
+                {!loading && !isError && brands.map(b => <tr key={b.id} className="brand-directory-row" onClick={() => nav('/brands/' + b.id)}>
+                  <td className="brand-identity">
+                    <Link to={'/brands/' + b.id} onClick={event => event.stopPropagation()}>{b.brandName}</Link>
+                    <small>{b.brandId}</small>
                   </td>
-                  <td>{pill(b.menuIntegration)}</td>
-                  <td>{pill(b.pickingMode)}</td>
-                  <td>{pill(b.paymentMode)}</td>
-                  <td>{b.owner?.name ?? <span className="text-muted">—</span>}</td>
-                  <td>{b._count?.shops ?? 0}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <Paginator page={page} total={total} limit={LIMIT} onChange={setPage} />
-        </div>
+                  <td data-label={t('pages.brandsList.colCountry')}>{regionNames.of(b.country) ?? b.country}</td>
+                  <td data-label={t('pages.brandsList.colType')}><span className="brand-tier" style={KA_STYLE[b.kaType]}>{b.kaType}</span></td>
+                  <td data-label={t('pages.brandsList.colMenu')}>{displayValue(b.menuIntegration)}</td>
+                  <td data-label={t('pages.brandsList.colPicking')}>{displayValue(b.pickingMode)}</td>
+                  <td data-label={t('pages.brandsList.colPayment')}>{displayValue(b.paymentMode)}</td>
+                  <td data-label={t('pages.brandsList.colOp')}>{b.owner?.name || '—'}</td>
+                  <td className="brand-shop-count" data-label={t('pages.brandsList.colShops')}>{(b._count?.shops ?? 0).toLocaleString(locale)}</td>
+                </tr>)}
+              </tbody>
+            </table>
+          </div>
+          {result && !loading && !isError && <Paginator page={page} total={total} limit={LIMIT} onChange={p => changeFilter('page', String(p))} />}
+        </section>
+
+
       </main>
 
       {open && (

@@ -81,7 +81,7 @@ export default function App() {
       <ThemeProvider>
       <LangProvider>
       <AuthProvider>
-        <BrowserRouter basename="/guaro">
+        <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, '')}>
           <Routes>
             <Route path="/login" element={<Login />} />
             <Route path="/auth/callback" element={<AuthCallback />} />

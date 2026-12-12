@@ -61,7 +61,7 @@ async function api(path,options={}){
   try{
   const token=localStorage.getItem('token');
   if(!token)throw new Error('Inicia sesión como administrador en Tequila para continuar.');
-  const response=await fetch(`/guaro/api/promo-manager${path.slice(4)}`,{headers:{'content-type':'application/json',Authorization:`Bearer ${token}`,...(options.headers||{})},...options});
+  const response=await fetch(`/tequila/api/promo-manager${path.slice(4)}`,{headers:{'content-type':'application/json',Authorization:`Bearer ${token}`,...(options.headers||{})},...options});
   const data=await response.json().catch(()=>({error:'Respuesta local inválida.'}));
   if(!response.ok||data.error){const error=new Error(data.error||`HTTP ${response.status}`);error.outputDirectory=data.outputDirectory||'';throw error;}
   return data;
@@ -541,7 +541,7 @@ async function downloadSftpFile(accountId,fileName){
   const params=new URLSearchParams({accountId,fileName});
   const token=localStorage.getItem('token');
   if(!token)throw new Error('Inicia sesión como administrador en Tequila para descargar.');
-  const response=await fetch(`/guaro/api/promo-manager/sftp-files/download?${params}`,{headers:{Authorization:`Bearer ${token}`}});
+  const response=await fetch(`/tequila/api/promo-manager/sftp-files/download?${params}`,{headers:{Authorization:`Bearer ${token}`}});
   if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.error||`HTTP ${response.status}`);}
   const objectUrl=URL.createObjectURL(await response.blob());
   const link=document.createElement('a');link.href=objectUrl;link.download=fileName;document.body.appendChild(link);link.click();link.remove();

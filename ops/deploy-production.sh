@@ -192,7 +192,17 @@ restore_primary_routes() {
   if [ -z "$caddy_backup" ]; then
     return 0
   fi
-  cp -- "$caddy_backup" "$caddy_config"
+  if [ "${1:-}" = tequila ]; then
+    caddy_next="$(mktemp /tmp/tequila-routes.XXXXXX)"
+    if ! python3 ops/tequila-routes.py "$caddy_backup" > "$caddy_next" || ! docker exec -i grocerytools-caddy-1 caddy validate --config /dev/stdin --adapter caddyfile < "$caddy_next"; then
+      rm -f -- "$caddy_next"
+      return 1
+    fi
+    cp -- "$caddy_next" "$caddy_config"
+    rm -f -- "$caddy_next"
+  else
+    cp -- "$caddy_backup" "$caddy_config"
+  fi
   docker exec grocerytools-caddy-1 caddy validate --config /etc/caddy/Caddyfile
   docker exec grocerytools-caddy-1 caddy reload --config /etc/caddy/Caddyfile
   caddy_on_standby=false
@@ -561,7 +571,19 @@ if ! wait_for_frontend 24; then
   exit 1
 fi
 
-restore_primary_routes
+restore_primary_routes tequila
+# Confirm both public API prefixes and the new frontend asset through the production edge.
+workspace='https://workspace.didi-shop.com'
+edge=(--silent --show-error --resolve workspace.didi-shop.com:443:127.0.0.1 --max-time 10)
+for prefix in tequila guaro; do
+  test "$(curl "${edge[@]}" --output /dev/null --write-out '%{http_code}' "$workspace/$prefix/api/auth/me")" = '401'
+done
+entry=$(curl "${edge[@]}" --fail "$workspace/tequila/")
+asset=$(printf '%s' "$entry" | grep -oE 'src="/tequila/assets/[A-Za-z0-9_.-]+\.js"' | head -1 | cut -d'"' -f2)
+test -n "$asset"
+curl "${edge[@]}" --fail --head "$workspace$asset" > /dev/null
+# Post-switch cleanup must restore the verified canonical routes if interrupted.
+cp -- "$caddy_config" "$caddy_backup"
 rollback_armed=false
 # Allow in-flight webhook acceptance on the old backend to finish.
 sleep 220

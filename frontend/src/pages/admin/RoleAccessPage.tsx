@@ -98,11 +98,22 @@ function permissionSelectStyle(value: string, inherited = false): React.CSSPrope
     : { background: 'var(--surface-2)', borderColor: 'var(--border-strong)', color: 'var(--text-secondary)', fontWeight: 700 };
 }
 
-function groupedCatalog(catalog: CatalogItem[]) {
+function groupedCatalog(catalog: CatalogItem[], search: string, roles: AccountRole[]) {
   const groups = new Map<string, CatalogItem[]>();
-  for (const item of catalog) groups.set(item.group, [...(groups.get(item.group) ?? []), item]);
+  const normalize = (text: string) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const terms = normalize(search).trim().split(/\s+/);
+  for (const item of catalog) {
+    if (!roles.includes('super_admin') && !roles.some(role => item.allowedRoles.includes(role))) continue;
+    const base = item.key.split('.').slice(0, 2).join('.');
+    const section = item.key.startsWith('integrations.')
+      ? catalog.find(permission => permission.key === base)?.label ?? item.group
+      : item.group;
+    if (!terms.every(term => normalize([section, item.group, item.label, item.description, item.key].join(' ')).includes(term))) continue;
+    groups.set(section, [...(groups.get(section) ?? []), item]);
+  }
   return [...groups.entries()];
 }
+
 
 function SummaryPill({ children, tone = 'neutral' }: { children: React.ReactNode; tone?: 'neutral' | 'allow' | 'deny' }) {
   const colors = tone === 'allow'
@@ -123,7 +134,8 @@ function BaseRolePanel({ matrix }: { matrix: MatrixResponse }) {
   const sectionIds = drafts[selectedRole]?.sectionIds ?? selected.sectionIds;
   const setPermissions = (next: string[]) => setDrafts(previous => ({ ...previous, [selectedRole]: { permissions: next, sectionIds } }));
   const setSectionIds = (next: string[]) => setDrafts(previous => ({ ...previous, [selectedRole]: { permissions, sectionIds: next } }));
-  const groups = useMemo(() => groupedCatalog(matrix.catalog), [matrix.catalog]);
+  const [search, setSearch] = useState('');
+  const groups = useMemo(() => groupedCatalog(matrix.catalog, search, [selectedRole]), [matrix.catalog, search, selectedRole]);
   const save = useMutation({
     mutationFn: (payload: { role: AccountRole; permissions: string[]; sectionIds: string[] }) =>
       accessControlApi.updateRole(payload.role, { permissions: payload.permissions, sectionIds: payload.sectionIds }),
@@ -148,23 +160,25 @@ function BaseRolePanel({ matrix }: { matrix: MatrixResponse }) {
       </button>)}
     </div>
     {readOnly && <div className="alert alert-info">Super Admin tiene acceso total permanente y no acepta restricciones.</div>}
+    <label>Buscar sección o permiso<input type="search" className="form-input" value={search} onChange={event => setSearch(event.target.value)} placeholder="Marcas, stock, reenvío…" /></label>
+    {!groups.length && <p className="text-muted">Sin permisos disponibles para esta búsqueda y rol.</p>}
     {groups.map(([group, items]) => {
-      const allSelected = items.length > 0 && items.every(item => permissions.includes(item.key));
+      const allSelected = items.length > 0 && items.every(item => permissions.includes(item.key) || (selectedRole === 'admin' && item.key === 'task_types.manage'));
       const theme = groupTheme(group);
       return <section className="card" key={group} style={{ padding: 18, borderColor: theme.border, borderLeft: `5px solid ${theme.accent}`, background: `linear-gradient(135deg, ${theme.background} 0%, var(--surface) 72%)` }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, marginBottom: 12 }}>
           <div><strong style={{ color: theme.accent }}>{group}</strong><p className="text-muted text-sm" style={{ marginTop: 3 }}>{items.length} permisos</p></div>
           <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12 }}>
             <input type="checkbox" checked={allSelected} disabled={readOnly} onChange={() => {
-              const keys = items.map(item => item.key);
+              const keys = items.filter(item => selectedRole !== 'admin' || item.key !== 'task_types.manage').map(item => item.key);
               setPermissions(allSelected ? permissions.filter(key => !keys.includes(key)) : [...new Set([...permissions, ...keys])]);
-            }} /> Todo el grupo
+            }} /> {search.trim() ? 'Coincidencias del grupo' : 'Todo el grupo'}
           </label>
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(270px, 1fr))', gap: 10 }}>
           {items.map(item => {
             return <label key={item.key} style={{ border: `1px solid ${theme.border}`, background: theme.itemBackground, borderRadius: 10, padding: 12, display: 'flex', gap: 10 }}>
-              <input type="checkbox" checked={permissions.includes(item.key)} disabled={readOnly} onChange={() => toggle(item.key, permissions, setPermissions)} />
+              <input type="checkbox" checked={permissions.includes(item.key) || (selectedRole === 'admin' && item.key === 'task_types.manage')} disabled={readOnly || (selectedRole === 'admin' && item.key === 'task_types.manage')} onChange={() => toggle(item.key, permissions, setPermissions)} />
               <span><strong style={{ display: 'block', fontSize: 13 }}>{item.label}</strong><span className="text-muted" style={{ fontSize: 11 }}>{item.description}</span></span>
             </label>;
           })}
@@ -201,7 +215,8 @@ function SectionSelector({ sections, selected, disabled, onChange, title }: {
   </section>;
 }
 
-function LayeredPolicyEditor({ catalog, sections, inheritedPermissions, inheritedSectionIds, initialOverrides, initialCustomSections, initialSectionIds, immutable, onSave }: {
+function LayeredPolicyEditor({ catalog, roles, sections, inheritedPermissions, inheritedSectionIds, initialOverrides, initialCustomSections, initialSectionIds, immutable, onSave }: {
+  roles: AccountRole[];
   catalog: CatalogItem[];
   sections: SectionItem[];
   inheritedPermissions: string[];
@@ -217,7 +232,8 @@ function LayeredPolicyEditor({ catalog, sections, inheritedPermissions, inherite
   const [customSections, setCustomSections] = useState(initialCustomSections);
   const [sectionIds, setSectionIds] = useState(initialSectionIds);
   const [message, setMessage] = useState('');
-  const groups = useMemo(() => groupedCatalog(catalog), [catalog]);
+  const [search, setSearch] = useState('');
+  const groups = useMemo(() => groupedCatalog(catalog, search, roles), [catalog, search, roles]);
   const payload = (): LayeredPolicyPayload => ({
     permissionOverrides: Object.entries(overrides).map(([permission, effect]) => ({ permission, allowed: effect === 'allow' })),
     customSectionAccess: customSections,
@@ -250,6 +266,8 @@ function LayeredPolicyEditor({ catalog, sections, inheritedPermissions, inherite
       <SummaryPill tone="deny">{Object.values(overrides).filter(value => value === 'deny').length} denegados explícitamente</SummaryPill>
       <SummaryPill>{effectivePermissions.length} efectivos</SummaryPill>
     </div>
+    <label>Buscar sección o permiso<input type="search" className="form-input" value={search} onChange={event => setSearch(event.target.value)} placeholder="Marcas, stock, reenvío…" /></label>
+    {!groups.length && <p className="text-muted">Sin permisos disponibles para esta búsqueda y rol.</p>}
     {groups.map(([group, items]) => {
       const effects = items.map(item => overrides[item.key] ?? 'inherit');
       const groupValue = effects.every(effect => effect === effects[0]) ? effects[0] : 'mixed';
@@ -259,13 +277,13 @@ function LayeredPolicyEditor({ catalog, sections, inheritedPermissions, inherite
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
         <strong style={{ color: theme.accent }}>{group}</strong>
         <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
-          Todo el grupo
+          {search.trim() ? 'Coincidencias del grupo' : 'Todo el grupo'}
           <select className="form-select" style={{ width: 130, margin: 0, ...permissionSelectStyle(groupValue, inheritedGroup) }} value={groupValue} disabled={immutable} onChange={event => {
             const effect = event.target.value as 'inherit' | 'allow' | 'deny';
             const next = { ...overrides };
             for (const item of items) {
               if (effect === 'inherit') delete next[item.key];
-              else next[item.key] = effect;
+              else if (!(roles.includes('admin') && item.key === 'task_types.manage' && effect === 'deny')) next[item.key] = effect;
             }
             setOverrides(next);
           }}>
@@ -291,7 +309,7 @@ function LayeredPolicyEditor({ catalog, sections, inheritedPermissions, inherite
               }}>
                 <option value="inherit">Heredar: {inherited ? 'Sí' : 'No'}</option>
                 <option value="allow">Permitir</option>
-                <option value="deny">Denegar</option>
+                <option value="deny" disabled={roles.includes('admin') && item.key === 'task_types.manage'}>Denegar</option>
               </select>
             </div>
           </div>;
@@ -335,6 +353,7 @@ function RoleSectionPanel({ matrix }: { matrix: MatrixResponse }) {
     {profile.isLoading && <p className="text-muted">Cargando perfil…</p>}
     {profile.data && <LayeredPolicyEditor
       key={`${role}:${sectionId}:${profile.data.updatedAt ?? 'new'}`}
+      roles={[role]}
       catalog={matrix.catalog}
       sections={matrix.sections}
       inheritedPermissions={profile.data.basePermissions}
@@ -389,6 +408,7 @@ function UserPanel({ matrix }: { matrix: MatrixResponse }) {
       {profile.data.immutable && <div className="alert alert-info">Super Admin conserva acceso total y no admite excepciones individuales.</div>}
       <LayeredPolicyEditor
         key={`${selectedId}:${profile.data.updatedAt ?? 'new'}`}
+        roles={profile.data.account.roles}
         catalog={matrix.catalog}
         sections={matrix.sections}
         inheritedPermissions={profile.data.inheritedPermissions}
@@ -437,7 +457,7 @@ export default function RoleAccessPage() {
         <SummaryPill>1. Rol base</SummaryPill><span>→</span><SummaryPill>2. Rol + Sección</SummaryPill><span>→</span><SummaryPill>3. Usuario</SummaryPill><span className="text-muted text-sm">La capa más específica prevalece.</span>
       </div>
       <div className="tabs" style={{ marginBottom: 18 }}>
-        <button className={`tab ${mode === 'areas' ? 'active' : ''}`} onClick={() => setMode('areas')}>Admin e Integrations</button>
+        <button className={`tab ${mode === 'areas' ? 'active' : ''}`} onClick={() => setMode('areas')}>Por área</button>
         <button className={`tab ${mode === 'role' ? 'active' : ''}`} onClick={() => setMode('role')}>Por rol</button>
         <button className={`tab ${mode === 'role_section' ? 'active' : ''}`} onClick={() => setMode('role_section')}>Rol + sección</button>
         <button className={`tab ${mode === 'user' ? 'active' : ''}`} onClick={() => setMode('user')}>Por usuario {matrix.data?.userOverrideCount ? `(${matrix.data.userOverrideCount})` : ''}</button>

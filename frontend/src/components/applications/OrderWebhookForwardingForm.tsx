@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { applicationsApi } from '../../api';
-import { useT } from '../../i18n';
+import { useLang, useT } from '../../i18n';
+import { forwardingSettingsCopy } from '../../i18n/forwardingSettings';
 import type { ApplicationOrderWebhook, ApplicationOrderWebhookForwarding } from '../../types';
 import './order-webhook-forwarding.css';
 
@@ -12,6 +13,8 @@ interface Props {
 
 const EMPTY_FORWARDING: ApplicationOrderWebhookForwarding = {
   enabled: false,
+  timeoutSeconds: 5,
+  retryOnNoResponse: true,
   url: null,
   hostname: null,
   updatedAt: null,
@@ -26,15 +29,21 @@ function responseMessage(error: unknown, fallback: string) {
 
 export default function OrderWebhookForwardingForm({ applicationId, forwarding: initialForwarding, onSaved }: Props) {
   const t = useT();
+  const { lang } = useLang();
+  const copy = forwardingSettingsCopy[lang];
   const forwarding = initialForwarding ?? EMPTY_FORWARDING;
   const [enabled, setEnabled] = useState(forwarding.enabled);
   const [url, setUrl] = useState(forwarding.url ?? '');
+  const [timeoutSeconds, setTimeoutSeconds] = useState(String(forwarding.timeoutSeconds ?? 5));
+  const [retryOnNoResponse, setRetryOnNoResponse] = useState(forwarding.retryOnNoResponse ?? true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
 
   const normalizedUrl = url.trim();
-  const dirty = enabled !== forwarding.enabled || normalizedUrl !== (forwarding.url ?? '');
+  const dirty = enabled !== forwarding.enabled || normalizedUrl !== (forwarding.url ?? '')
+    || Number(timeoutSeconds) !== (forwarding.timeoutSeconds ?? 5)
+    || retryOnNoResponse !== (forwarding.retryOnNoResponse ?? true);
   const lastDelivery = forwarding.lastDelivery;
 
   const formatDate = (value: string | null | undefined) => value
@@ -58,7 +67,9 @@ export default function OrderWebhookForwardingForm({ applicationId, forwarding: 
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    const validationError = validateUrl();
+    const seconds = Number(timeoutSeconds);
+    const validationError = !Number.isInteger(seconds) || seconds < 1 || seconds > 300
+      ? copy.invalid : validateUrl();
     if (validationError) {
       setError(validationError);
       setSaved(false);
@@ -71,9 +82,13 @@ export default function OrderWebhookForwardingForm({ applicationId, forwarding: 
     try {
       const response = await applicationsApi.updateOrderWebhookForwarding(applicationId, {
         enabled,
+        timeoutSeconds: seconds,
+        retryOnNoResponse,
         ...(normalizedUrl ? { url: normalizedUrl } : {}),
       });
       onSaved(response.data);
+      setTimeoutSeconds(String(response.data.forwarding.timeoutSeconds));
+      setRetryOnNoResponse(response.data.forwarding.retryOnNoResponse);
       setSaved(true);
     } catch (requestError: unknown) {
       setError(responseMessage(requestError, t('pages.applications.orderWebhookForwardingSaveError')));
@@ -140,6 +155,23 @@ export default function OrderWebhookForwardingForm({ applicationId, forwarding: 
           </p>
         </div>
 
+        <fieldset className="forwarding-response-settings" disabled={saving}>
+          <legend>{copy.title}</legend>
+          <div className="form-group">
+            <label className="form-label" htmlFor="forwarding-response-timeout">{copy.timeout}</label>
+            <input id="forwarding-response-timeout" className="form-input" type="number" min="1" max="300" step="1"
+              value={timeoutSeconds} onChange={event => { setTimeoutSeconds(event.target.value); setSaved(false); setError(''); }} />
+            <p className="form-hint">{copy.limit}</p>
+          </div>
+          <label className="forwarding-retry-choice">
+            <input type="checkbox" checked={retryOnNoResponse}
+              onChange={event => { setRetryOnNoResponse(event.target.checked); setSaved(false); setError(''); }} />
+            <strong>{copy.retry}</strong>
+          </label>
+          <p className="form-hint">{retryOnNoResponse ? copy.retryOn : copy.retryOff}</p>
+          <p className="form-hint">{copy.scope}</p>
+        </fieldset>
+
         {forwarding.hostname && (
           <p className="order-webhook-forwarding-host">
             {t('pages.applications.orderWebhookForwardingDestination')}: <strong>{forwarding.hostname}</strong>
@@ -166,7 +198,7 @@ export default function OrderWebhookForwardingForm({ applicationId, forwarding: 
               <div>
                 <span>{t('pages.applications.orderWebhookForwardingDeliveryStatus')}</span>
                 <strong className={`is-${lastDelivery.status}`}>
-                  {t(`pages.applications.orderWebhookForwardingDeliveryStatus${lastDelivery.status[0].toUpperCase()}${lastDelivery.status.slice(1)}`)}
+                  {lastDelivery.status === 'unconfirmed' ? copy.unconfirmed : t(`pages.applications.orderWebhookForwardingDeliveryStatus${lastDelivery.status[0].toUpperCase()}${lastDelivery.status.slice(1)}`)}
                 </strong>
               </div>
               <div>

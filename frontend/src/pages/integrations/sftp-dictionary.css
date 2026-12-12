@@ -1,0 +1,65 @@
+.dictionary-list label,
+.sftp-family-label {
+  display: grid;
+  gap: 5px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  margin: 10px 0;
+}
+.sftp-family-label {
+  max-width: 100%;
+  margin-top: 20px;
+}
+.sftp-pattern {
+  overflow-wrap: anywhere;
+  margin-bottom: 4px;
+}
+.sftp-variant,
+.sftp-evidence {
+  border-top: 1px solid var(--border);
+  padding: 10px 0;
+}
+.sftp-variant summary,
+.sftp-evidence summary,
+.dictionary-detail details summary {
+  cursor: pointer;
+}
+.sftp-evidence p,
+.sftp-evidence code {
+  overflow-wrap: anywhere;
+}
+.sftp-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+  margin: 12px 0;
+}
+.sftp-facts div {
+  padding: 9px;
+  background: var(--surface-hover);
+  border-radius: 6px;
+}
+.sftp-facts dt {
+  font-size: 0.73rem;
+  color: var(--text-muted);
+}
+.sftp-facts dd {
+  margin: 3px 0 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.dictionary-detail > :first-child h4 {
+  margin: 18px 0 6px;
+}
+.dictionary-detail .stock-panel h2 {
+  margin-top: 0;
+}
+@media (max-width: 760px) {
+  .dictionary-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .dictionary-list {
+    position: static;
+    max-height: 370px;
+  }
+}

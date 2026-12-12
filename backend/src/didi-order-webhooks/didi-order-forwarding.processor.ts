@@ -1,3 +1,4 @@
+import { normalizeForwardingSettings } from './didi-order-forwarding-settings.util';
 import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -14,8 +15,6 @@ import {
 } from './didi-order-forwarding-url.util';
 import { DIDI_ORDER_FORWARDING_QUEUE } from './didi-order-forwarding.service';
 
-const FORWARD_TIMEOUT_MS = 5_000;
-
 interface ForwardingJobData {
   deliveryId: string;
 }
@@ -25,6 +24,7 @@ class ForwardingAttemptError extends Error {
     message: string,
     readonly retryable: boolean,
     readonly httpStatus: number | null = null,
+    readonly noResponse = false,
   ) {
     super(message);
   }
@@ -58,15 +58,33 @@ export class DidiOrderForwardingProcessor extends WorkerHost {
         hostname: true,
         payloadEncrypted: true,
         startedAt: true,
+        attempts: true,
+        errorMessage: true,
         target: {
           select: {
             enabled: true,
+            timeoutSeconds: true,
+            retryOnNoResponse: true,
             revision: true,
           },
         },
       },
     });
-    if (!delivery || delivery.status === 'delivered' || delivery.status === 'failed') return;
+    if (!delivery || ['delivered', 'failed', 'unconfirmed'].includes(delivery.status)) return;
+    const settings = normalizeForwardingSettings({}, delivery.target);
+    // A queued retry or recovered in-flight attempt may have reached the destination.
+    // Turning retries off also prevents these previously scheduled ambiguous sends.
+    if (!settings.retryOnNoResponse && (
+      (delivery.status === 'processing' && delivery.attempts > 0)
+      || (delivery.status === 'queued' && ['Forwarding request timed out', 'Forwarding request failed']
+        .includes(delivery.errorMessage ?? ''))
+    )) {
+      await this.prisma.didiOrderWebhookForwardDelivery.update({ where: { id: delivery.id }, data: {
+        status: 'unconfirmed', payloadEncrypted: null, failedAt: new Date(),
+        errorMessage: 'Previous attempt has no confirmed response; automatic resend is disabled',
+      } });
+      return;
+    }
 
     const attempt = job.attemptsMade + 1;
     const maxAttempts = Math.max(1, Number(job.opts.attempts ?? 3));
@@ -129,7 +147,7 @@ export class DidiOrderForwardingProcessor extends WorkerHost {
         throw new ForwardingAttemptError(message, retryable);
       }
 
-      const status = await this.send(parsedUrl, resolved, rawBody, delivery.id);
+      const status = await this.send(parsedUrl, resolved, rawBody, delivery.id, settings.timeoutSeconds * 1000);
       if (status >= 200 && status < 300) {
         await this.prisma.didiOrderWebhookForwardDelivery.update({
           where: { id: delivery.id },
@@ -155,6 +173,13 @@ export class DidiOrderForwardingProcessor extends WorkerHost {
       const failure = error instanceof ForwardingAttemptError
         ? error
         : new ForwardingAttemptError('Forwarding request failed', true);
+      if (failure.noResponse && !settings.retryOnNoResponse) {
+        await this.prisma.didiOrderWebhookForwardDelivery.update({ where: { id: delivery.id }, data: {
+          status: 'unconfirmed', payloadEncrypted: null, httpStatus: null, failedAt: new Date(),
+          errorMessage: failure.message + '; automatic resend is disabled. The destination may have received the event',
+        } });
+        return;
+      }
       const retry = failure.retryable && attempt < maxAttempts;
       await this.prisma.didiOrderWebhookForwardDelivery.update({
         where: { id: delivery.id },
@@ -181,6 +206,7 @@ export class DidiOrderForwardingProcessor extends WorkerHost {
     resolved: { address: string; family: number },
     rawBody: Buffer,
     deliveryId: string,
+    timeoutMs: number,
   ) {
     return new Promise<number>((resolve, reject) => {
       const client = url.protocol === 'https:' ? https : http;
@@ -220,10 +246,10 @@ export class DidiOrderForwardingProcessor extends WorkerHost {
       });
       const timer = setTimeout(() => {
         request.destroy();
-        finish(() => reject(new ForwardingAttemptError('Forwarding request timed out', true)));
-      }, FORWARD_TIMEOUT_MS);
+        finish(() => reject(new ForwardingAttemptError('Forwarding request timed out', true, null, true)));
+      }, timeoutMs);
       request.once('error', () => {
-        finish(() => reject(new ForwardingAttemptError('Forwarding request failed', true)));
+        finish(() => reject(new ForwardingAttemptError('Forwarding request failed', true, null, true)));
       });
       request.end(rawBody);
     });

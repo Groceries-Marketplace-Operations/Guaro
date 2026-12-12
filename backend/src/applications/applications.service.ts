@@ -1,3 +1,4 @@
+import { normalizeForwardingSettings } from '../didi-order-webhooks/didi-order-forwarding-settings.util';
 import { BadRequestException, ConflictException, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Country, DidiOrderWebhookProfitMode, Prisma } from '@prisma/client';
@@ -45,7 +46,7 @@ export class ApplicationsService {
 
   constructor(private prisma: PrismaService, config: ConfigService) {
     this.encKey = config.getOrThrow('APP_SECRET_ENCRYPTION_KEY');
-    this.frontendUrl = config.get<string>('FRONTEND_URL', 'http://localhost:5173/guaro').replace(/\/+$/, '');
+    this.frontendUrl = config.get<string>('FRONTEND_URL', 'http://localhost:5173/tequila').replace(/\/+$/, '');
     this.production = config.get<string>('NODE_ENV') === 'production';
   }
 
@@ -353,10 +354,16 @@ export class ApplicationsService {
       select: {
         id: true,
         enabled: true,
+        timeoutSeconds: true,
+        retryOnNoResponse: true,
         revision: true,
         urlEncrypted: true,
       },
     });
+
+    let settings: ReturnType<typeof normalizeForwardingSettings>;
+    try { settings = normalizeForwardingSettings(dto, existing ?? undefined); }
+    catch (error) { throw new BadRequestException((error as Error).message); }
 
     let validated: ReturnType<typeof validateForwardingUrl> | undefined;
     if (dto.url !== undefined) {
@@ -387,6 +394,7 @@ export class ApplicationsService {
         where: { id: existing.id },
         data: {
           enabled: dto.enabled,
+          ...settings,
           ...(configurationChanged ? { revision: { increment: 1 } } : {}),
           ...(validated
             ? {
@@ -401,6 +409,7 @@ export class ApplicationsService {
         data: {
           applicationId: id,
           enabled: dto.enabled,
+          ...settings,
           urlEncrypted: encrypt(validated!.url, this.encKey),
           hostname: validated!.hostname,
         },
@@ -504,6 +513,8 @@ export class ApplicationsService {
       where: { applicationId },
       select: {
         enabled: true,
+        timeoutSeconds: true,
+        retryOnNoResponse: true,
         urlEncrypted: true,
         hostname: true,
         updatedAt: true,
@@ -527,6 +538,7 @@ export class ApplicationsService {
     if (!target) {
       return {
         enabled: false,
+        ...normalizeForwardingSettings({}),
         url: null,
         hostname: null,
         updatedAt: null,
@@ -542,6 +554,7 @@ export class ApplicationsService {
     }
     return {
       enabled: target.enabled,
+      ...normalizeForwardingSettings({}, target),
       url,
       hostname: target.hostname,
       updatedAt: target.updatedAt,

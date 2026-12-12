@@ -9,8 +9,9 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { JwtUser } from '../auth/types/jwt-user.interface';
 import { PrismaService } from '../prisma/prisma.service';
 import { UpsertFileIntegrationRuleDto } from './dto/upsert-file-integration-rule.dto';
+import { dictionaryReport } from './sftp-dictionary-report';
 import { FileIntegrationsService } from './file-integrations.service';
-import { StockOverrideRule, transformSorianaStock } from './stock-transform.util';
+import { normalizeStockTargets, StockOverrideRule, transformSorianaStock } from './stock-transform.util';
 import { parseStockListFilters, parseStockPage, StockControlItemService } from './stock-control-item.service';
 
 @Controller('integrations/file-integrations')
@@ -107,11 +108,13 @@ export class FileIntegrationsController {
       where: { deletedAt: null },
       select: {
         id: true, name: true, active: true,
+        dictionarySnapshot: { select: { report: true } },
+        offerMenuUploadRules: { where: { deletedAt: null }, select: { id: true, name: true, active: true, filePattern: true, scheduleHours: true, timezone: true } },
         brand: { select: { brandName: true } },
         fileIntegrationRules: {
           where: { deletedAt: null },
           select: { id: true, name: true, kind: true, active: true, filePattern: true,
-            intervalMinutes: true, dailyTime: true, timezone: true, nextRunAt: true, lastRunAt: true },
+            intervalMinutes: true, dailyTime: true, stockRunTimes: true, timezone: true, nextRunAt: true, lastRunAt: true },
           orderBy: { name: 'asc' },
         },
         sftpApiRules: {
@@ -122,33 +125,7 @@ export class FileIntegrationsController {
       },
       orderBy: { name: 'asc' },
     });
-    return accounts.map(account => {
-      const soriana = account.name.trim().toLowerCase() === 'soriana';
-      const cencosud = account.name.trim().toLowerCase() === 'cencosud';
-      return {
-        ...account,
-        format: soriana ? 'didi_standard' : cencosud ? 'custom' : 'unverified',
-        observedArrival: soriana ? {
-          period: '30 nov.–2 dic. 2026', timezone: 'America/Mexico_City',
-          summary: 'Tres lotes diarios observados, alrededor de las 05:00, 11:00 y 17:00.',
-        } : cencosud ? {
-          period: '1–2 dic. 2026', timezone: 'America/Bogota',
-          summary: 'Archivos nuevos en cada hora de la jornada, aproximadamente de 05:00 a 17:00; la hora exacta varía.',
-        } : null,
-        observed: soriana ? {
-          file: 'preciosdidi_suc_1034_20261202_2.csv', date: '2026-12-02',
-          delimiter: '|', hasHeader: true,
-          columns: ['app_shop_id', 'upc', 'sales_price', 'price_without_discount', 'reference_price', 'stock'],
-          notes: 'El stock está en la columna 6. Se inspeccionó un archivo en modo de solo lectura.',
-        } : cencosud ? {
-          file: 'DJ_PVP_DIDI_02122026_164829_0103.csv', date: '2026-12-02',
-          delimiter: '|', hasHeader: false,
-          columns: ['unknown', 'upc', 'item_code', 'app_shop_id', 'store_name', 'activity_price',
-            'other', 'stock', 'other', 'price', 'empty', 'empty'],
-          notes: 'La muestra no tiene encabezado, aunque la regla SFTP a API está configurada con encabezado. Verifica esta diferencia antes de cambiar el mapeo.',
-        } : null,
-      };
-    });
+    return accounts.map(({ dictionarySnapshot, ...account }) => ({ ...account, snapshot: dictionaryReport(dictionarySnapshot?.report ?? null) }));
   }
 
   @Get('stock-capabilities')
@@ -213,8 +190,16 @@ export class FileIntegrationsController {
     try { rules = JSON.parse(body.stockRules ?? '[]'); targets = JSON.parse(body.stockTargets ?? ''); }
     catch { throw new BadRequestException('Invalid stock rule or target JSON'); }
     try {
-      const result = transformSorianaStock(file.buffer.toString('utf8'), rules, targets);
-      return { rowsRead: result.rowsRead, rowsChanged: result.rowsChanged,
+      const normalizedTargets = normalizeStockTargets(targets);
+      const wildcardShops = normalizedTargets.filter(target => target.upc === '*').map(target => target.appShopId);
+      const specific = wildcardShops.length ? await this.prisma.stockControlItemRule.findMany({
+        where: { appShopId: { in: wildcardShops }, upc: { not: '*' }, active: true, deletedAt: null },
+        select: { appShopId: true, upc: true },
+      }) : [];
+      const excluded = new Set((specific.length ? normalizeStockTargets(specific) : [])
+        .map(row => row.appShopId + String.fromCharCode(0) + row.upc));
+      const result = transformSorianaStock(file.buffer.toString('utf8'), rules, normalizedTargets, 5, null, excluded);
+      return { rowsRead: result.rowsRead, rowsChanged: result.rowsChanged, rowsExcluded: result.rowsExcluded,
         rowsTargeted: result.rowsTargeted, missingTargetCount: result.missingTargetCount,
         missingTargets: result.missingTargets, hasHeader: result.hasHeader,
         byRule: result.byRule, customChanges: result.customChanges, samples: result.samples };

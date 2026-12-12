@@ -3,12 +3,13 @@ import { AccountRole } from '@prisma/client';
 import { Request, Response } from 'express';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { PromoManagerPermissionGuard } from './promo-manager-permission.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 
 @Controller('promo-manager')
-@UseGuards(JwtAuthGuard, RolesGuard)
+@UseGuards(JwtAuthGuard, RolesGuard, PromoManagerPermissionGuard)
 @Roles(AccountRole.admin, AccountRole.super_admin)
 export class PromoManagerProxyController {
   @All('*')

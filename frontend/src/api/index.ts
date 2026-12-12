@@ -163,7 +163,7 @@ export const applicationsApi = {
     `/applications/${id}/order-webhook/finance`,
     data,
   ),
-  updateOrderWebhookForwarding: (id: string, data: { enabled: boolean; url?: string }) =>
+  updateOrderWebhookForwarding: (id: string, data: { enabled: boolean; url?: string; timeoutSeconds?: number; retryOnNoResponse?: boolean }) =>
     client.patch<import('../types').ApplicationOrderWebhook>(
       `/applications/${id}/order-webhook/forwarding`,
       data,

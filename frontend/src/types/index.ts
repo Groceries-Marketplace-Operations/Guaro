@@ -187,6 +187,7 @@ export interface ApplicationOrderWebhook {
 }
 
 export type ApplicationOrderWebhookForwardingDeliveryStatus =
+  | 'unconfirmed'
   | 'queued'
   | 'processing'
   | 'delivered'
@@ -205,6 +206,8 @@ export interface ApplicationOrderWebhookForwardingDelivery {
 }
 
 export interface ApplicationOrderWebhookForwarding {
+  timeoutSeconds: number;
+  retryOnNoResponse: boolean;
   enabled: boolean;
   url: string | null;
   hostname: string | null;

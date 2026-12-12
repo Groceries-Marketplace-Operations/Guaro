@@ -17,10 +17,35 @@ const EDITABLE_ROLES: readonly AccountRole[] = [
 ];
 
 const ACCESS_AREAS = {
+  dashboard: {
+    name: 'Dashboard',
+    visibilityPermissions: ['dashboard.view'],
+    permissions: ['dashboard.view'],
+  },
+  taskTypes: {
+    name: 'Tipos de tarea',
+    visibilityPermissions: ['task_types.manage'],
+    permissions: ['task_types.manage'],
+  },
+  queue: {
+    name: 'Mi cola BPO',
+    visibilityPermissions: ['bpo.queue'],
+    permissions: ['bpo.queue'],
+  },
+  tasks: {
+    name: 'Tareas',
+    visibilityPermissions: ['tasks.view', 'tasks.create'],
+    permissions: ['tasks.view', 'tasks.create', 'tasks.create_all_sections', 'tasks.assign', 'tasks.execute'],
+  },
+  brands: {
+    name: 'Marcas y tiendas',
+    visibilityPermissions: ['brands.view'],
+    permissions: ['brands.view', 'brands.create', 'brands.update', 'brands.delete'],
+  },
   admin: {
     name: 'Admin',
     visibilityPermissions: [
-      'applications.manage', 'sftp_applications.manage', 'bpo.team', 'sections.manage',
+      'applications.manage', 'applications.update', 'sftp_applications.manage', 'bpo.team', 'sections.manage',
       'settings.manage', 'system.manage', 'config.handlers', 'config.webhooks',
       'config.invitations', 'config.users',
     ],
@@ -40,7 +65,7 @@ const ACCESS_AREAS = {
       'integrations.forced_open', 'integrations.auto_stores_fetch', 'integrations.auto_menu_fetch',
       'integrations.auto_turn_off', 'integrations.emergencies', 'integrations.promotions_sftp',
       'integrations.sftp_processing',
-      'integrations.custom', 'integrations.promotion_api', 'integrations.sftp_api',
+      'integrations.custom', 'integrations.promotion_api', 'integrations.promotion_api.execute', 'integrations.sftp_api',
     ],
     permissions: [
       'integrations.completion_rate', 'integrations.completion_rate.configure',
@@ -96,7 +121,7 @@ export class AccessControlService {
         profileCount: profileCounts.find(row => row.role === role)?._count._all ?? 0,
         permissions: role === AccountRole.super_admin
           ? [...ALL_PERMISSION_KEYS]
-          : permissionRows.filter(row => row.role === role).map(row => row.permission),
+          : this.permissionAccess.withMandatoryPermissions([role], permissionRows.filter(row => row.role === role).map(row => row.permission)),
         sectionIds: role === AccountRole.super_admin
           ? sections.map(section => section.id)
           : sectionRows.filter(row => row.role === role).map(row => row.sectionId),
@@ -142,7 +167,7 @@ export class AccessControlService {
       }),
     ]);
     const permissionOverrides = profile?.permissionOverrides ?? [];
-    const effectivePermissions = this.applyOverrides(base.permissions, permissionOverrides);
+    const effectivePermissions = this.permissionAccess.withMandatoryPermissions([role], this.applyOverrides(base.permissions, permissionOverrides));
     const customSectionAccess = profile?.customSectionAccess ?? false;
     const sectionIds = profile?.sectionScopes.map(scope => scope.allowedSectionId) ?? [];
     return {
@@ -257,7 +282,7 @@ export class AccessControlService {
         : [];
       const inherited = this.applyOverrides(roleBase, sectionLayer);
       const individual = accountOverrides.filter(row => row.accountId === account.id);
-      return [account.id, this.applyOverrides(inherited, individual)];
+      return [account.id, this.permissionAccess.withMandatoryPermissions(account.roles, this.applyOverrides(inherited, individual))];
     }));
     const catalogByKey = new Map(PERMISSION_CATALOG.map(item => [item.key, item]));
 
@@ -269,17 +294,19 @@ export class AccessControlService {
       areas: (Object.entries(ACCESS_AREAS) as Array<[AccessAreaKey, typeof ACCESS_AREAS[AccessAreaKey]]>).map(([key, area]) => ({
         key,
         name: area.name,
+        visibilityPermissions: area.visibilityPermissions,
         permissions: area.permissions.map(permission => ({
           key: permission,
           label: catalogByKey.get(permission)?.label ?? permission,
+          description: catalogByKey.get(permission)?.description ?? '',
+          allowedRoles: PERMISSION_ALLOWED_ROLES.get(permission) ?? [],
         })),
         members: accounts.flatMap(account => {
           const effectivePermissions = effectiveByAccount.get(account.id) ?? [];
-          const visible = area.visibilityPermissions.some(permission => effectivePermissions.includes(permission));
           const permissions = area.permissions.filter(permission => effectivePermissions.includes(permission));
-          return visible ? [{
+          return permissions.length ? [{
             account,
-            immutable: account.roles.includes(AccountRole.super_admin),
+            immutable: account.roles.includes(AccountRole.super_admin) || (key === 'taskTypes' && account.roles.includes(AccountRole.admin)),
             permissions,
           }] : [];
         }),
@@ -302,6 +329,9 @@ export class AccessControlService {
     const profile = await this.accountProfile(accountId);
     if (profile.immutable) {
       throw new BadRequestException('Super Admin has permanent access and cannot be changed');
+    }
+    if (areaKey === 'taskTypes' && profile.account.roles.includes(AccountRole.admin)) {
+      throw new BadRequestException('Los administradores siempre pueden administrar los tipos de tarea.');
     }
     const areaPermissions = new Set<string>(area.permissions);
     const inherited = new Set<string>(profile.inheritedPermissions);
@@ -346,10 +376,10 @@ export class AccessControlService {
     const roleBase = account.roles.includes(AccountRole.super_admin)
       ? [...ALL_PERMISSION_KEYS]
       : [...new Set(rolePermissionRows.map(row => row.permission))];
-    const inheritedPermissions = this.applyOverrides(roleBase, sectionOverrideRows);
+    const inheritedPermissions = this.permissionAccess.withMandatoryPermissions(account.roles, this.applyOverrides(roleBase, sectionOverrideRows));
     const effectivePermissions = account.roles.includes(AccountRole.super_admin)
       ? [...ALL_PERMISSION_KEYS]
-      : this.applyOverrides(inheritedPermissions, accountOverrides);
+      : this.permissionAccess.withMandatoryPermissions(account.roles, this.applyOverrides(inheritedPermissions, accountOverrides));
     const inheritedSectionIds = account.roles.includes(AccountRole.super_admin)
       ? (await this.sections()).map(section => section.id)
       : this.inheritedSections(account.roles, baseSectionRows, roleProfiles);
@@ -433,7 +463,7 @@ export class AccessControlService {
       this.prisma.rolePermission.findMany({ where: { role }, select: { permission: true } }),
       this.prisma.roleSectionAccess.findMany({ where: { role }, select: { sectionId: true } }),
     ]);
-    return { role, permissions: permissions.map(row => row.permission), sectionIds: sectionRows.map(row => row.sectionId) };
+    return { role, permissions: this.permissionAccess.withMandatoryPermissions([role], permissions.map(row => row.permission)), sectionIds: sectionRows.map(row => row.sectionId) };
   }
 
   private validateBasePermissions(role: AccountRole, permissions: unknown[]) {
@@ -512,7 +542,7 @@ export class AccessControlService {
   }
 
   private requireAccessArea(value: string) {
-    if (!(value in ACCESS_AREAS)) throw new BadRequestException(`Unknown access area: ${value}`);
+    if (!Object.prototype.hasOwnProperty.call(ACCESS_AREAS, value)) throw new BadRequestException(`Unknown access area: ${value}`);
     return ACCESS_AREAS[value as AccessAreaKey];
   }
 

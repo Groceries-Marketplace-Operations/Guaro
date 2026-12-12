@@ -38,7 +38,7 @@ jobs:
         shell: bash
         env:
           DEPLOY_SHA: ${{ github.event.workflow_run.head_sha }}
-          VITE_API_URL: https://workspace.didi-shop.com/guaro/api
+          VITE_API_URL: https://workspace.didi-shop.com/tequila/api
         run: |
           set -Eeuo pipefail
           case "$DEPLOY_SHA" in

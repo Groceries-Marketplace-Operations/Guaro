@@ -280,16 +280,25 @@ test('application webhook config returns forwarding state and retains its URL wh
   });
   assert.deepEqual(enabled.forwarding, {
     enabled: true,
+    timeoutSeconds: 5,
+    retryOnNoResponse: true,
     url: 'http://127.0.0.1:4567/orders',
     hostname: '127.0.0.1',
     updatedAt: now,
     lastDelivery: null,
   });
 
+  const configured = await subject.updateOrderWebhookForwarding('application-1', { enabled: true, timeoutSeconds: 30, retryOnNoResponse: false });
+  assert.equal(configured.forwarding.timeoutSeconds, 30);
+  assert.equal(configured.forwarding.retryOnNoResponse, false);
+  assert.equal((target as { revision: number } | null)?.revision, 1);
+
   const disabled = await subject.updateOrderWebhookForwarding('application-1', {
     enabled: false,
   });
   assert.equal(disabled.forwarding.enabled, false);
+  assert.equal(disabled.forwarding.timeoutSeconds, 30);
+  assert.equal(disabled.forwarding.retryOnNoResponse, false);
   assert.equal(disabled.forwarding.url, 'http://127.0.0.1:4567/orders');
   assert.equal(disabled.forwarding.hostname, '127.0.0.1');
   assert.equal((target as { revision: number } | null)?.revision, 2);

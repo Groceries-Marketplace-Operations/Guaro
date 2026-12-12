@@ -187,9 +187,7 @@ export class StockControlItemService {
       const newRules: Prisma.StockControlItemRuleCreateManyInput[] = [];
       for (const shop of shops) {
         const prior = upcs.map(upc => byPair.get(`${shop.appShopId}\0${upc}`));
-        if (upcs.includes('*') ? occupied.some(row => row.appShopId === shop.appShopId)
-          : upcs.some(upc => occupiedPairs.has(this.pairKey(shop.appShopId, upc))
-            || occupiedPairs.has(this.pairKey(shop.appShopId, '*')))) { skippedExisting++; continue; }
+        if (upcs.some(upc => occupiedPairs.has(this.pairKey(shop.appShopId, upc)))) { skippedExisting++; continue; }
         const groupId = randomUUID();
         for (let index = 0; index < upcs.length; index++) {
           const upc = upcs[index];
@@ -270,14 +268,24 @@ export class StockControlItemService {
     const occupied = await this.prisma.stockControlItemRule.findMany({
       where: { appShopId: { in: appShopIds }, deletedAt: null,
         ...(groupId ? { groupId: { not: groupId } } : {}) },
-      select: { appShopId: true, upc: true, groupId: true },
+      select: { appShopId: true, upc: true, groupId: true, active: true, responsible: { select: { name: true } } },
     });
     const requestedUpcs = new Set(upcs);
     const rows = occupied.filter(row => this.upcScopesConflict(requestedUpcs, row.upc));
+    const warnings: Array<{ appShopId: string; upc: string; groupId: string;
+      relation: 'specific_exclusion' | 'all_rule'; responsibleName: string | null }> = [];
+    for (const row of occupied) {
+      if (row.active === false) continue;
+      const codes = requestedUpcs.has('*') && row.upc !== '*' ? [this.canonicalUpc(row.upc)]
+        : !requestedUpcs.has('*') && row.upc === '*' ? upcs : [];
+      for (const upc of codes) warnings.push({ appShopId: row.appShopId, upc, groupId: row.groupId,
+        relation: row.upc === '*' ? 'all_rule' : 'specific_exclusion', responsibleName: row.responsible?.name ?? null });
+    }
     return { valid: rows.length === 0, shopCount: appShopIds.length,
       upcCount: upcs.length, targetCount: appShopIds.length * upcs.length,
       conditionCount: (conditions as unknown as StockOverrideRule[]).length,
-      conflictCount: rows.length, conflicts: rows.slice(0, 20) };
+      conflictCount: rows.length, conflicts: rows.slice(0, 20),
+      warningCount: warnings.length, warnings: warnings.slice(0, 20) };
   }
 
   async remove(id: string, actorId: string) {
@@ -369,9 +377,6 @@ export class StockControlItemService {
     try { conditions = normalizeOverrides(input.conditions); }
     catch (error) { throw new BadRequestException(error instanceof Error ? error.message : 'Invalid stock conditions'); }
     if (!conditions.length) throw new BadRequestException('Agrega al menos una condición de stock');
-    if (upcs.includes('*') && conditions.some(rule => rule.action === 'subtract' || rule.action === 'reduce_percent')) {
-      throw new BadRequestException('Para todos los UPC usa solo Poner stock en; las reducciones requieren UPC específicos');
-    }
     if (typeof input.active !== 'boolean' && input.active !== undefined) {
       throw new BadRequestException('El estado debe ser activo o en pausa');
     }
@@ -392,7 +397,7 @@ export class StockControlItemService {
   }
 
   private upcScopesConflict(requestedUpcs: ReadonlySet<string>, existingUpc: string) {
-    return requestedUpcs.has('*') || existingUpc === '*' || requestedUpcs.has(this.canonicalUpc(existingUpc));
+    return requestedUpcs.has(this.canonicalUpc(existingUpc));
   }
 
   private pairKey(appShopId: string, upc: string) { return `${appShopId}\0${upc}`; }
@@ -420,10 +425,6 @@ export class StockControlItemService {
     const items = await tx.stockControlItemRule.findMany({ where: { active: true, deletedAt: null },
       orderBy: [{ appShopId: 'asc' }, { upc: 'asc' }] });
     if (items.length > 10_000) throw new BadRequestException('Se admiten hasta 10,000 reglas activas de producto');
-    const wildcardShops = new Set(items.filter(item => item.upc === '*').map(item => item.appShopId));
-    if (items.some(item => item.upc !== '*' && wildcardShops.has(item.appShopId))) {
-      throw new BadRequestException('Una tienda no puede tener a la vez todos los UPC y reglas por UPC específico');
-    }
     const targetKeys = items.map(item => this.pairKey(item.appShopId, this.canonicalUpc(item.upc)));
     if (new Set(targetKeys).size !== targetKeys.length) {
       throw new BadRequestException('Hay reglas existentes con el mismo par tienda–UPC tras normalizar el código. Revísalas antes de activar nuevos cambios.');
