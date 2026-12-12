@@ -1,3 +1,4 @@
+import { gzipSync, gunzipSync } from 'zlib';
 import { createHash } from 'crypto';
 
 export interface StockThresholdRule {
@@ -97,7 +98,43 @@ function stockTargetNeedsHistory(target: StockTarget, legacy: StockThresholdRule
 }
 export type StockOutputSnapshot = Record<string, string[]>;
 
+// Wildcard reductions may cover tens of thousands of items in one file. Keep
+// their existing per-item idempotency data in a compact, versioned JSON envelope.
+// Specific-UPC snapshots retain their previous format for compatibility.
+const COMPRESSED_SNAPSHOT_KEY = '$tequilaStockGzipV1';
+const MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024;
+
+function compactSnapshot(snapshot: StockOutputSnapshot, enabled: boolean): StockOutputSnapshot {
+  if (!enabled || Object.keys(snapshot).length === 0) return snapshot;
+  const serialized = Buffer.from(JSON.stringify(snapshot), 'utf8');
+  if (serialized.length > MAX_SNAPSHOT_BYTES) throw new Error('Stock history exceeds the supported per-file size');
+  return { [COMPRESSED_SNAPSHOT_KEY]: [gzipSync(serialized, { level: 1 }).toString('base64')] };
+}
+
+function expandSnapshot(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || !Object.prototype.hasOwnProperty.call(value, COMPRESSED_SNAPSHOT_KEY)) return value;
+  const envelope = value as Record<string, unknown>;
+  const content = envelope[COMPRESSED_SNAPSHOT_KEY];
+  if (Object.keys(envelope).length !== 1 || !Array.isArray(content) || content.length !== 1
+    || typeof content[0] !== 'string' || content[0].length > Math.ceil(MAX_SNAPSHOT_BYTES * 4 / 3) + 1024
+    || !/^[A-Za-z0-9+/]+={0,2}$/.test(content[0])) {
+    throw new Error('Invalid compressed stock history; file was not changed');
+  }
+  try {
+    const decoded: unknown = JSON.parse(gunzipSync(Buffer.from(content[0], 'base64'),
+      { maxOutputLength: MAX_SNAPSHOT_BYTES }).toString('utf8'));
+    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)
+      || !Object.values(decoded).every(values => Array.isArray(values)
+        && values.every(stock => typeof stock === 'string' && /^\d+(?:\.\d+)?$/.test(stock)))) {
+      throw new Error('Invalid stock values');
+    }
+    return decoded;
+  } catch { throw new Error('Unreadable compressed stock history; file was not changed'); }
+}
+
 function previousOutputCounts(value: unknown) {
+  value = expandSnapshot(value);
   const counts = new Map<string, Map<string, number>>();
   if (!value || typeof value !== 'object' || Array.isArray(value)) return counts;
   for (const [key, stocks] of Object.entries(value)) {
@@ -152,14 +189,6 @@ export function normalizeStockTargets(value: unknown): StockTarget[] {
   if (new Set(targets.map(target => `${target.appShopId}\0${target.upc}`)).size !== targets.length) {
     throw new Error('A store + UPC pair appears more than once');
   }
-  if (targets.some(target => target.upc === '*' && target.overrides?.some(rule =>
-    rule.action === 'subtract' || rule.action === 'reduce_percent'))) {
-    throw new Error('All-UPC scope supports only setting stock to a fixed value');
-  }
-  const wildcardShops = new Set(targets.filter(target => target.upc === '*').map(target => target.appShopId));
-  if (targets.some(target => target.upc !== '*' && wildcardShops.has(target.appShopId))) {
-    throw new Error('Do not mix all UPCs with specific UPCs for the same store');
-  }
   return targets;
 }
 
@@ -189,6 +218,7 @@ export function transformSorianaStock(
   targetsInput: unknown,
   stockColumn = 5,
   previousOutputValues: unknown = null,
+  excludedProductKeys: ReadonlySet<string> = new Set(),
 ) {
   const rules = normalizeStockRules(rulesInput ?? []);
   const targets = normalizeStockTargets(targetsInput);
@@ -197,6 +227,8 @@ export function transformSorianaStock(
   }
   const targetByKey = new Map(targets.map(target => [`${target.appShopId}\0${target.upc}`, target]));
   const historyTargets = new Set(targets.filter(target => stockTargetNeedsHistory(target, rules)));
+  const compressHistory = targets.some(target => target.upc === '*' && target.overrides?.some(rule =>
+    rule.action === 'subtract' || rule.action === 'reduce_percent'));
   const seen = new Set<string>();
   if (stockColumn !== 5) throw new Error('Soriana stock must be in the sixth column');
   if (!source.trim()) throw new Error('The CSV is empty');
@@ -204,6 +236,7 @@ export function transformSorianaStock(
   let rowsRead = 0;
   let rowsChanged = 0;
   let rowsTargeted = 0;
+  let rowsExcluded = 0;
   let hasHeader = false;
   const byRule = rules.map(rule => ({ ...rule, count: 0 }));
   let customChanges = 0;
@@ -234,19 +267,31 @@ export function transformSorianaStock(
     const raw = columns[stockColumn].trim();
     const numeric = /^\d+(?:\.\d+)?$/.test(raw) && Number.isFinite(Number(raw));
     const canonical = numeric ? String(Number(raw)) : raw;
-    const snapshotKey = `${normalizedShopId(columns[0])}|${normalizedUpc(columns[1])}`;
-    const fingerprintPrefix = `${snapshotKey}|`;
+    const productKey = `${normalizedShopId(columns[0])}|${normalizedUpc(columns[1])}`;
+    const fingerprintPrefix = `${productKey}|`;
     beforeHash.update(`${fingerprintPrefix}${canonical}\n`);
     const key = `${normalizedShopId(columns[0])}\0${normalizedUpc(columns[1])}`;
-    const target = targetByKey.get(key) ?? targetByKey.get(normalizedShopId(columns[0]) + '\0*');
+    const wildcard = targetByKey.get(normalizedShopId(columns[0]) + String.fromCharCode(0) + '*');
+    if (wildcard) seen.add(wildcard.appShopId + String.fromCharCode(0) + '*');
+    const target = targetByKey.get(key) ?? wildcard;
     if (!target) { afterHash.update(`${fingerprintPrefix}${canonical}\n`); continue; }
+    if (target.upc === '*' && excludedProductKeys.has(key)) {
+      seen.add(target.appShopId + String.fromCharCode(0) + target.upc);
+      rowsExcluded++;
+      afterHash.update(fingerprintPrefix + canonical + String.fromCharCode(10));
+      continue;
+    }
+    // A specific rule owns its UPC even when its conditions do not match.
+    // Wildcard history must not suppress a newly created specific rule.
+    const snapshotKey = target.upc === '*' ? productKey + '|*' : productKey;
     seen.add(target.appShopId + '\0' + target.upc);
     rowsTargeted++;
     if (!numeric) throw new Error(`Line ${Math.floor(index / 2) + 1}: invalid stock for UPC ${columns[1]}`);
     const stock = Number(raw);
     const needsOutputHistory = historyTargets.has(target);
     if (needsOutputHistory) recordSnapshotValue(inputSnapshot, snapshotKey, canonical);
-    if (consumePreviousOutput(previous, snapshotKey, canonical)) {
+    if (consumePreviousOutput(previous, snapshotKey, canonical)
+      || (target.upc === '*' && consumePreviousOutput(previous, productKey, canonical))) {
       afterHash.update(`${fingerprintPrefix}${canonical}\n`);
       if (needsOutputHistory) recordSnapshotValue(outputSnapshot, snapshotKey, canonical);
       rowsAlreadyAdjusted++;
@@ -283,8 +328,9 @@ export function transformSorianaStock(
   for (const snapshot of [inputSnapshot, outputSnapshot]) {
     for (const values of Object.values(snapshot)) values.sort((a, b) => Number(a) - Number(b));
   }
-  return { output: parts.join(''), rowsRead, rowsTargeted, rowsChanged, rowsAlreadyAdjusted,
-    customChanges, hasHeader, byRule, samples, inputSnapshot, outputSnapshot,
+  return { output: parts.join(''), rowsRead, rowsTargeted, rowsExcluded, rowsChanged, rowsAlreadyAdjusted,
+    customChanges, hasHeader, byRule, samples, inputSnapshot: compactSnapshot(inputSnapshot, compressHistory),
+    outputSnapshot: compactSnapshot(outputSnapshot, compressHistory),
     missingTargets: targets.filter(target => !seen.has(`${target.appShopId}\0${target.upc}`)).slice(0, 20),
     missingTargetCount: targets.length - seen.size,
     inputFingerprint: beforeHash.digest('hex'), outputFingerprint: afterHash.digest('hex') };

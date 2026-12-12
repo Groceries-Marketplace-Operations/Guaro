@@ -188,7 +188,7 @@ test('legacy and wildcard fixed thresholds also preserve non-idempotent outputs'
   const legacy = [{ above: 8, setTo: 6 }, { above: 3, setTo: 0 }];
   const targets = [{ appShopId: '11', upc: '*' }];
   const first = transformSorianaStock('11|111||||9\n12|222||||1\n', legacy, targets);
-  assert.deepEqual(first.outputSnapshot['11|111'], ['6']);
+  assert.deepEqual(first.outputSnapshot['11|111|*'], ['6']);
   const incoming = first.output.replace('222||||1', '222||||2');
   const second = transformSorianaStock(incoming, legacy, targets, 5, first.outputSnapshot);
   assert.equal(second.output, incoming);

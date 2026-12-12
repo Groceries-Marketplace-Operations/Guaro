@@ -79,3 +79,12 @@
 @media(max-width:650px){.stock-schedule-choice button{flex:1}.stock-automation-actions .btn{flex:1}.stock-schedule-add label{min-width:135px}}
 @media(max-width:650px){.stock-priority-guide-head{flex-direction:column;align-items:flex-start}.stock-priority-guide ol{grid-template-columns:1fr}}
 @media(max-width:470px){.stock-summary,.stock-summary-compact,.stock-field-grid,.stock-catalog-filters,.stock-selected-shop,.stock-simulator-controls{grid-template-columns:1fr}.stock-simulator-controls label:last-child{grid-column:auto}.stock-condition-fields{grid-template-columns:minmax(0,1fr) auto}.stock-condition-fields label,.stock-condition-any{grid-column:1}.stock-condition-fields .stock-remove{grid-column:2;grid-row:1}.stock-catalog-pages{align-items:flex-start;flex-direction:column}.stock-threshold{grid-template-columns:1fr auto 1fr auto;gap:5px}.stock-custom-head{flex-direction:column}.stock-custom-condition{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto}.stock-custom-condition label:first-child{grid-column:1/-1}.stock-custom-condition .stock-arrow{display:none}.stock-custom-condition .stock-remove{grid-column:3;grid-row:2}.stock-panel{padding:16px}.dictionary-facts{grid-template-columns:1fr}}
+
+.stock-overlap-warnings { border: 1px solid var(--warning-border, #e6b85c); border-radius: 12px; background: var(--warning-bg, var(--surface-2)); color: var(--text-primary); padding: 14px; margin: 16px 0; }
+.stock-overlap-warnings h4 { margin: 0 0 8px; font-size: .9rem; }
+.stock-overlap-warnings p, .stock-overlap-warnings small { font-size: .76rem; line-height: 1.5; }
+.stock-overlap-warnings ul { list-style: none; padding: 0; margin: 10px 0; display: grid; gap: 8px; }
+.stock-overlap-warnings li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+.stock-overlap-warnings li small { display: block; }
+.stock-overlap-warnings button { flex-shrink: 0; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--text-primary); padding: 6px 9px; cursor: pointer; font-size: .72rem; }
+@media(max-width: 600px) { .stock-overlap-warnings li { align-items: flex-start; flex-direction: column; } }

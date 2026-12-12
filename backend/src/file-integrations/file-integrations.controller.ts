@@ -11,7 +11,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { UpsertFileIntegrationRuleDto } from './dto/upsert-file-integration-rule.dto';
 import { dictionaryReport } from './sftp-dictionary-report';
 import { FileIntegrationsService } from './file-integrations.service';
-import { StockOverrideRule, transformSorianaStock } from './stock-transform.util';
+import { normalizeStockTargets, StockOverrideRule, transformSorianaStock } from './stock-transform.util';
 import { parseStockListFilters, parseStockPage, StockControlItemService } from './stock-control-item.service';
 
 @Controller('integrations/file-integrations')
@@ -190,8 +190,16 @@ export class FileIntegrationsController {
     try { rules = JSON.parse(body.stockRules ?? '[]'); targets = JSON.parse(body.stockTargets ?? ''); }
     catch { throw new BadRequestException('Invalid stock rule or target JSON'); }
     try {
-      const result = transformSorianaStock(file.buffer.toString('utf8'), rules, targets);
-      return { rowsRead: result.rowsRead, rowsChanged: result.rowsChanged,
+      const normalizedTargets = normalizeStockTargets(targets);
+      const wildcardShops = normalizedTargets.filter(target => target.upc === '*').map(target => target.appShopId);
+      const specific = wildcardShops.length ? await this.prisma.stockControlItemRule.findMany({
+        where: { appShopId: { in: wildcardShops }, upc: { not: '*' }, active: true, deletedAt: null },
+        select: { appShopId: true, upc: true },
+      }) : [];
+      const excluded = new Set((specific.length ? normalizeStockTargets(specific) : [])
+        .map(row => row.appShopId + String.fromCharCode(0) + row.upc));
+      const result = transformSorianaStock(file.buffer.toString('utf8'), rules, normalizedTargets, 5, null, excluded);
+      return { rowsRead: result.rowsRead, rowsChanged: result.rowsChanged, rowsExcluded: result.rowsExcluded,
         rowsTargeted: result.rowsTargeted, missingTargetCount: result.missingTargetCount,
         missingTargets: result.missingTargets, hasHeader: result.hasHeader,
         byRule: result.byRule, customChanges: result.customChanges, samples: result.samples };

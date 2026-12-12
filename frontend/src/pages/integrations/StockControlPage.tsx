@@ -17,10 +17,12 @@ type ItemRule = { id: string; appShopId: string; appShopIds: string[]; upcs: str
 type Catalog = { data: ItemRule[]; total: number; totalProducts: number; page: number; limit: number };
 type Engine = { id?: string | null; enabled: boolean; canEnable: boolean; lastRunAt?: string | null;
   nextRunAt?: string | null; intervalMinutes: number; runTimes: string[]; timezone: string };
-type Preview = { rowsRead: number; rowsTargeted: number; rowsChanged: number; missingTargetCount: number;
+type Preview = { rowsRead: number; rowsTargeted: number; rowsChanged: number; rowsExcluded?: number; missingTargetCount: number;
   samples: Array<{ line: number; appShopId: string; upc: string; before: string; after: string }> };
 type RuleCheck = { valid: boolean; shopCount: number; upcCount: number; targetCount: number;
-  conflictCount: number; conflicts: Array<{ appShopId: string; upc: string; groupId: string }> };
+  conflictCount: number; conflicts: Array<{ appShopId: string; upc: string; groupId: string }>;
+  warningCount?: number; warnings?: Array<{ appShopId: string; upc: string; groupId: string;
+    relation: 'specific_exclusion' | 'all_rule'; responsibleName?: string | null }> };
 
 function errorMessage(error: unknown) {
   const response = error as { response?: { data?: { message?: string | string[] } }; message?: string };
@@ -278,8 +280,7 @@ export default function StockControlPage() {
       return triggerValid && resultValid;
     })
     && new Set(conditions.map(item => item.operator === 'any' ? 'any' : item.operator + ':' + item.value)).size === conditions.length
-    && !ambiguousBounds
-    && (!allUpcs || conditions.every(item => !item.action || item.action === 'set'));
+    && !ambiguousBounds;
   const valid = shops.isSuccess && appShopIds.length > 0 && appShopIds.length <= 1000
     && !invalidShopIds.length && !ambiguousShopIds.length && !duplicateShops
     && upcs.length > 0 && upcs.length <= 500 && !invalidUpcs.length && (!upcs.includes('*') || allUpcs)
@@ -495,7 +496,7 @@ export default function StockControlPage() {
               onChange={event => { setUpcsText(event.target.value); setPreview(null); }} />
           </label>
           <p className="stock-helper">Uno por línea, o separados por espacios y comas. Máximo 500 UPC por regla.</p></>}
-          {allUpcs && <p className="stock-helper">La condición se aplicará a todos los productos de las tiendas elegidas. Solo se permite poner un stock fijo; así no se guarda una lista ni un historial por UPC.</p>}
+          {allUpcs && <p className="stock-helper">Se aplica a cada producto de las tiendas elegidas. Puedes poner un stock fijo, restar unidades o reducir por porcentaje. Los UPC con regla específica activa se excluyen automáticamente. El historial comprimido evita volver a reducir valores ya ajustados en ese archivo y se conserva 24 horas.</p>}
           {upcs.length > 0 && !allUpcs && <div className="stock-upc-chips" aria-label="UPC incluidos">{upcs.slice(0, 24).map(value => <span key={value}>{value}{canConfigure && <button type="button" aria-label={`Quitar UPC ${value}`} title={`Quitar ${value}`} onClick={() => removeUpc(value)}>×</button>}</span>)}{upcs.length > 24 && <span>+{upcs.length - 24} más</span>}</div>}
           {duplicateUpcs > 0 && <p className="stock-helper">Se omitieron {duplicateUpcs} UPC repetidos.</p>}
           {(invalidUpcs.length > 0 || upcs.length > 500 || upcs.includes('*') && !allUpcs) && <div className="stock-error">Usa todos los UPC por separado o elige hasta 500 códigos específicos, sin espacios dentro del código.</div>}
@@ -523,8 +524,8 @@ export default function StockControlPage() {
             <label>Entonces<select value={condition.action ?? 'set'} disabled={!canConfigure}
               onChange={event => { const action = event.target.value as NonNullable<Condition['action']>;
                 updateCondition(index, { action, setTo: action === 'reduce_percent' ? 20 : action === 'subtract' ? 1 : 0 }); }}>
-              <option value="set">Poner stock en</option><option value="subtract" disabled={allUpcs}>Restar un número</option>
-              <option value="reduce_percent" disabled={allUpcs}>Reducir por porcentaje</option></select></label>
+              <option value="set">Poner stock en</option><option value="subtract">Restar un número</option>
+              <option value="reduce_percent">Reducir por porcentaje</option></select></label>
             <label>{condition.action === 'reduce_percent' ? 'Reducción (%)' : condition.action === 'subtract' ? 'Número a restar' : 'Nuevo stock'}
               <input type="number" min="0" max={condition.action === 'reduce_percent' ? 100 : 1000000}
                 step={condition.action === 'set' || !condition.action ? '1' : 'any'} value={condition.setTo}
@@ -544,14 +545,26 @@ export default function StockControlPage() {
         {valid && canConfigure && <div className={check?.valid && checkedKey === checkKey ? 'stock-check-ok' : 'stock-check-panel'} role="status">
           {checkPending || checkedKey !== checkKey && !checkError ? 'Revisando cruces con otras reglas…'
             : checkError ? `No se pudo validar: ${checkError}`
-              : check?.valid ? allUpcs ? `Sin cruces: todos los UPC de ${appShopIds.length} tienda(s).` : `Sin cruces: ${check.targetCount} pares disponibles para esta regla.`
-                : `${check?.conflictCount ?? 0} pares ya pertenecen a otra regla. Quita esos pares o edita la regla existente.`}
+              : check?.valid ? allUpcs ? `Puedes guardar para ${appShopIds.length} tienda(s). Se excluirán los UPC con reglas específicas activas.` : `Sin cruces: ${check.targetCount} pares disponibles para esta regla.`
+                : `${check?.conflictCount ?? 0} combinaciones tienda–UPC ya tienen una regla del mismo tipo. Edítala o retira esos pares antes de guardar.`}
           {check && !check.valid && <ul>{check.conflicts.map(conflict => <li key={`${conflict.appShopId}-${conflict.upc}`}>
             Tienda {conflict.appShopId} · UPC {conflict.upc}
             <button type="button" onClick={() => { setCreating(false); setSelectedId(conflict.groupId); }}>Ver regla</button>
           </li>)}</ul>}
           {check && !check.valid && check.conflictCount > check.conflicts.length && <small>Se muestran los primeros {check.conflicts.length} cruces.</small>}
         </div>}
+        {check && checkedKey === checkKey && (check.warningCount ?? 0) > 0 && <section className="stock-overlap-warnings" aria-labelledby="stock-warnings-title">
+          <h4 id="stock-warnings-title">Advertencias · {check.warningCount}</h4>
+          <p>Puedes guardar esta regla. Los UPC con una regla específica activa quedan fuera de «Todos los UPC» para esa tienda, aunque la condición específica no cambie su stock.</p>
+          <ul>{(check.warnings ?? []).map(warning => <li key={warning.appShopId + '|' + warning.upc + '|' + warning.groupId}>
+            <div><strong>Tienda {warning.appShopId} · UPC {warning.upc}</strong>
+              <small>{warning.responsibleName ? 'Responsable: ' + warning.responsibleName : 'Se gestionará con su regla específica.'}</small></div>
+            <button type="button" onClick={() => { setCreating(false); setSelectedId(warning.groupId); }}>
+              {warning.relation === 'all_rule' ? 'Ver regla de todos' : 'Ver regla específica'}</button>
+          </li>)}</ul>
+          {(check.warningCount ?? 0) > (check.warnings?.length ?? 0) && <small>Se muestran las primeras {check.warnings?.length} coincidencias.</small>}
+          <small>Las reglas pausadas no se aplican. Un UPC concreto de la misma tienda solo puede pertenecer a una regla específica.</small>
+        </section>}
         {rule && <div className="stock-rule-audit"><span>Responsable: <strong>{rule.responsible?.name ?? 'Sin asignar'}</strong></span>
           <span>Último cambio: <strong>{stamp(rule.updatedAt)}</strong>{rule.updatedBy?.name ? ' · ' + rule.updatedBy.name : ''}</span></div>}
         {canConfigure && <div className="stock-actions"><button className="btn btn-primary" disabled={!canSave || working !== ''} onClick={save}>{working === 'save' ? 'Guardando…' : allUpcs ? `Guardar · todos los UPC de ${appShopIds.length} tienda(s)` : `Guardar una regla · ${appShopIds.length * upcs.length} pares`}</button>
@@ -565,7 +578,7 @@ export default function StockControlPage() {
           </select></label>}
         <input type="file" accept=".csv,text/csv,text/plain" aria-label="Archivo CSV de prueba" onChange={event => { setPreviewFile(event.target.files?.[0] ?? null); setPreview(null); }} />
         <button className="btn btn-secondary" disabled={!previewFile || !valid || working !== ''} onClick={runPreview}>{working === 'preview' ? 'Analizando…' : 'Ver resultado'}</button>
-        {preview && <div className="stock-preview"><div className="stock-preview-numbers"><div><small>Productos leídos</small><strong>{preview.rowsRead.toLocaleString('es-MX')}</strong></div>
+        {preview && <div className="stock-preview">{(preview.rowsExcluded ?? 0) > 0 && <p className="stock-helper">{preview.rowsExcluded} producto(s) excluidos de esta regla porque tienen una regla específica activa.</p>}<div className="stock-preview-numbers"><div><small>Productos leídos</small><strong>{preview.rowsRead.toLocaleString('es-MX')}</strong></div>
           <div><small>Coincidencias</small><strong>{preview.rowsTargeted.toLocaleString('es-MX')}</strong></div>
           <div><small>Stock cambiado</small><strong>{preview.rowsChanged.toLocaleString('es-MX')}</strong></div></div>
           {preview.missingTargetCount > 0 && <p>{preview.missingTargetCount} UPC no aparecen en el archivo de prueba.</p>}
