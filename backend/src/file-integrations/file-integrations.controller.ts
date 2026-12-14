@@ -285,7 +285,10 @@ export class FileIntegrationsController {
         ? 'integrations.sftp_processing'
       : 'integrations.custom';
     const permission = action === 'view' ? basePermission : `${basePermission}.${action}`;
-    if (!(await this.permissionAccess.can(user, [permission]))) {
+    const allowedPermissions = kind === FileIntegrationKind.price_filter && action === 'view'
+      ? [permission, 'integrations.sftp_filters']
+      : [permission];
+    if (!(await this.permissionAccess.can(user, allowedPermissions))) {
       throw new ForbiddenException('You do not have permission to access this file integration');
     }
   }
