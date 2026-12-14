@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../../auth/AuthContext';
-import { hasPermission } from '../../auth/permissions';
+import { hasAnyPermission, sftpProcessingConfigurePermissions, sftpProcessingExecutePermissions } from '../../auth/permissions';
 import Topbar from '../../components/layout/Topbar';
 import Modal from '../../components/ui/Modal';
 import StatusBadge from '../../components/ui/StatusBadge';
@@ -82,8 +82,8 @@ export default function FileIntegrationsPage({ kind, standaloneSftp = false }: {
   const { account } = useAuth();
   const isFilter = kind === 'price_filter';
   const title = standaloneSftp ? 'Procesamiento SFTP' : isFilter ? 'Custom integrations' : 'Lectura de promociones complejas SFTP';
-  const canConfigure = !standaloneSftp || hasPermission(account, 'integrations.sftp_processing.configure');
-  const canExecute = !standaloneSftp || hasPermission(account, 'integrations.sftp_processing.execute');
+  const canConfigure = !standaloneSftp || hasAnyPermission(account, sftpProcessingConfigurePermissions);
+  const canExecute = !standaloneSftp || hasAnyPermission(account, sftpProcessingExecutePermissions);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<FileIntegrationRule | null>(null);
   const [form, setForm] = useState<RuleForm>(() => initialForm(kind));
