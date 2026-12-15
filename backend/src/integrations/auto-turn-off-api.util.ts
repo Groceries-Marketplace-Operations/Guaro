@@ -4,6 +4,7 @@ import {
   parseJsonKeepingIds,
   sleep,
 } from '../queue/handlers/didi-food.util';
+import { DEFAULT_REJECTION_MINUTES } from './auto-turn-off-rejection-policy';
 import { withGroceryTaskStatusRateLimit } from '../file-integrations/grocery-task-status-limiter';
 
 export interface MenuDownloadProgress {
@@ -45,6 +46,11 @@ export interface ShopStockCandidate {
 
 export interface KnownShopItem extends ShopStockCandidate {
   available: boolean;
+  lastSeenAt: Date;
+}
+
+export function urgentStockRun(trigger: string, stockValue: number) {
+  return stockValue === 0 && (trigger === 'manual' || trigger === 'immediate');
 }
 
 export interface ShopResult {
@@ -249,14 +255,16 @@ export function resolveAppItemIds(items: Array<Record<string, unknown>>, request
 
 /**
  * Prefer app_item_id values observed in the exact target shop. For a shop that
- * has not been learned yet, probe the brand-wide candidates once. Candidates
- * that this shop already rejected are not sent again.
+ * has not been learned yet, probe only IDs present in the current brand catalog.
+ * A rejection is temporary and never overrides a newer rule or explicit retry.
  */
 export function resolveShopStockCandidates(
   catalogItems: ShopStockCandidate[],
   knownShopItems: KnownShopItem[],
   requestedUpcs: string[],
+  options: { now?: number; ruleCreatedAt?: Date; retryNow?: boolean; minutes?: number } = {},
 ) {
+  const cutoff = (options.now ?? Date.now()) - (options.minutes ?? DEFAULT_REJECTION_MINUTES) * 60_000;
   const globalByUpc = groupCandidates(catalogItems);
   const shopByUpc = groupCandidates(knownShopItems);
   const candidates: ShopStockCandidate[] = [];
@@ -274,12 +282,15 @@ export function resolveShopStockCandidates(
       continue;
     }
 
-    const rejectedIds = new Set(known.filter(item => !item.available).map(item => item.appItemId));
+    const rejectedIds = new Set(known.filter(item =>
+      !item.available && !options.retryNow && item.lastSeenAt.getTime() > cutoff
+      && (!options.ruleCreatedAt || item.lastSeenAt >= options.ruleCreatedAt),
+    ).map(item => item.appItemId));
     const untested = (globalByUpc.get(upc) ?? []).filter(item => !rejectedIds.has(item.appItemId));
     if (untested.length > 0) {
       candidates.push(...untested);
       matchedUpcs.add(upc);
-    } else if (known.length > 0 || (globalByUpc.get(upc)?.length ?? 0) > 0) {
+    } else if (globalByUpc.has(upc)) {
       unavailableUpcs.push(requestedUpc);
     } else {
       missingUpcs.push(requestedUpc);

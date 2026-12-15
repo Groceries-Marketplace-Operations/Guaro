@@ -668,6 +668,8 @@ export const integrationsApi = {
 
 /* ── Integrations: Auto Turn Off Items ─────────────────────────────────── */
 export const autoTurnOffApi = {
+  getRejectionPolicy: () => client.get<{ minutes: number }>('/integrations/auto-turn-off/rejection-policy'),
+  setRejectionPolicy: (minutes: number) => client.patch<{ minutes: number }>('/integrations/auto-turn-off/rejection-policy', { minutes }),
   listPools: () => client.get('/integrations/auto-turn-off/pools'),
   listResponsibles: () => client.get('/integrations/auto-turn-off/responsibles'),
   createPool: (data: object) => client.post('/integrations/auto-turn-off/pools', data),
@@ -680,8 +682,8 @@ export const autoTurnOffApi = {
   stopRule: (id: string) => client.post(`/integrations/auto-turn-off/rules/${id}/stop`),
   listExecutions: (poolId: string, page = 1) =>
     client.get(`/integrations/auto-turn-off/pools/${poolId}/executions`, { params: { page } }),
-  listExecutionShops: (executionId: string, page = 1, limit = 50) =>
-    client.get(`/integrations/auto-turn-off/executions/${executionId}/shops`, { params: { page, limit } }),
+  listExecutionShops: (executionId: string, page = 1, limit = 50, status?: string) =>
+    client.get(`/integrations/auto-turn-off/executions/${executionId}/shops`, { params: { page, limit, status } }),
 };
 
 export const autoFetchApi = {

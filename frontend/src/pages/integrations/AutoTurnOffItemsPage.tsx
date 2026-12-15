@@ -4,6 +4,8 @@ import Topbar from '../../components/layout/Topbar';
 import Modal from '../../components/ui/Modal';
 import { autoTurnOffApi, brandsApi, shopsApi, webhooksApi } from '../../api';
 import { useAuth } from '../../auth/AuthContext';
+import { hasPermission } from '../../auth/permissions';
+import { AutoTurnOffBoard } from './AutoTurnOffBoard';
 import { intlLocaleForLang, useLang, useT } from '../../i18n';
 import type { Lang } from '../../i18n';
 import type {
@@ -121,9 +123,12 @@ function toLocalDateTimeInput(iso: string) {
 }
 
 function formatFrequency(minutes: number, lang: Lang) {
-  if (minutes % 1440 === 0) return `${minutes / 1440} ${lang === 'es' ? 'día(s)' : lang === 'zh-CN' ? '天' : 'day(s)'}`;
-  if (minutes % 60 === 0) return `${minutes / 60} ${lang === 'es' ? 'hora(s)' : lang === 'zh-CN' ? '小时' : 'hour(s)'}`;
-  return `${minutes} min`;
+  if (minutes % 60) return `${minutes} min`;
+  const days = minutes % 1440 === 0;
+  const quantity = minutes / (days ? 1440 : 60);
+  if (lang === 'zh-CN') return `${quantity}${days ? '天' : '小时'}`;
+  const unit = lang === 'es' ? (days ? 'día' : 'hora') : (days ? 'day' : 'hour');
+  return `${quantity} ${unit}${quantity === 1 ? '' : 's'}`;
 }
 
 function formatRuleSchedule(rule: AutoTurnOffRule, lang: Lang) {
@@ -173,6 +178,29 @@ export default function AutoTurnOffItemsPage() {
   const es = lang === 'es';
   const zh = lang === 'zh-CN';
   const qc = useQueryClient();
+  const isSuperAdmin = account?.roles.includes('super_admin') ?? false;
+  const [policyDraft, setPolicyDraft] = useState<string | null>(null);
+  const [policyError, setPolicyError] = useState('');
+  const [savingPolicy, setSavingPolicy] = useState(false);
+  const policyKey = ['auto-turn-off-rejection-policy', account?.id];
+  const policy = useQuery({
+    queryKey: policyKey,
+    queryFn: () => autoTurnOffApi.getRejectionPolicy().then(response => response.data),
+    enabled: isSuperAdmin,
+  });
+  const validMinutes = policyDraft !== null && /^\d+$/.test(policyDraft)
+    && Number(policyDraft) >= 1 && Number(policyDraft) <= 1440;
+  const savePolicy = async () => {
+    if (!validMinutes || savingPolicy || !isSuperAdmin) return;
+    setSavingPolicy(true);
+    setPolicyError('');
+    try {
+      const { data } = await autoTurnOffApi.setRejectionPolicy(Number(policyDraft));
+      qc.setQueryData(policyKey, data);
+      setPolicyDraft(null);
+    } catch (err) { setPolicyError(errorMessage(err, lang)); }
+    finally { setSavingPolicy(false); }
+  };
   const [poolModal, setPoolModal] = useState(false);
   const [ruleModal, setRuleModal] = useState(false);
   const [editingPool, setEditingPool] = useState<AutoTurnOffPool | null>(null);
@@ -188,6 +216,11 @@ export default function AutoTurnOffItemsPage() {
   const [shopResultsExecutionId, setShopResultsExecutionId] = useState<string | null>(null);
   const [shopResultsPage, setShopResultsPage] = useState(1);
   const [shopSearch, setShopSearch] = useState('');
+  const [shopStatus, setShopStatus] = useState('');
+  const [historyPage, setHistoryPage] = useState(1);
+  const [changingId, setChangingId] = useState<string | null>(null);
+  const [resultRuleName, setResultRuleName] = useState('');
+  const loadError = es ? 'No se pudieron actualizar los datos.' : zh ? '无法刷新数据。' : 'Could not refresh data.';
 
   const copy = es ? {
     title: 'Apagado automático de ítems',
@@ -236,7 +269,9 @@ export default function AutoTurnOffItemsPage() {
     required: 'es obligatorio', completeRequired: 'Completa nombre, marca, tiendas y UPCs.',
     addDailyTime: 'Agrega al menos una hora diaria.', timeFormat: 'Las horas deben usar el formato HH:mm.',
     stockRange: 'El valor de stock debe ser un entero entre 0 y 2,147,483,647.', endAfterStart: 'La fecha de término debe ser posterior al inicio.',
-    catalogOnly: 'El apagado usa exclusivamente el catálogo local de la marca; si falta un UPC se reporta como fallido y no se descarga el menú.',
+    rejectionPolicy: 'Vigencia de rechazos', rejectionLabel: 'Minutos de espera (1–1,440)',
+    rejectionHelp: 'Aplica a todas las reglas. Si DiDi indica que un producto no existe en la tienda, se vuelve a intentar en la primera ejecución que ocurra después de este plazo. Cambiarlo también afecta los rechazos anteriores y conserva el historial de ejecuciones.',
+    catalogOnly: 'El stock 0 tiene prioridad por tienda y UPC. El apagado por intervalo entra en la cola al activarlo si ya llegó su hora de inicio. Ejecutarlo manualmente vuelve a probar los ID rechazados que siguen en el catálogo local.',
     loading: 'Cargando…', page: 'Página', previousPage: 'Anterior', nextPage: 'Siguiente',
     viewSubmittedItems: 'Ver items enviados', viewTurnedOffItems: 'Ver items apagados', unnamedItem: 'Sin nombre',
     asyncPending: 'Solicitud aceptada por setStock; pendiente de confirmación asíncrona.', viewFailedItems: 'Ver items fallidos',
@@ -289,7 +324,9 @@ export default function AutoTurnOffItemsPage() {
     required: '为必填项', completeRequired: '请填写名称、品牌、店铺和 UPC。',
     addDailyTime: '请至少添加一个每日时间。', timeFormat: '时间必须使用 HH:mm 格式。',
     stockRange: '库存值必须是 0 到 2,147,483,647 之间的整数。', endAfterStart: '结束日期必须晚于开始日期。',
-    catalogOnly: '下架操作仅使用品牌的本地目录；缺失的 UPC 将记为失败，且不会下载菜单。',
+    rejectionPolicy: '拒绝记录有效期', rejectionLabel: '等待分钟数（1–1,440）',
+    rejectionHelp: '适用于所有规则。如果 DiDi 返回门店商品不存在，将在等待时间结束后的首次执行中重试。修改也适用于之前的拒绝记录，不会删除执行历史。',
+    catalogOnly: '同一门店和 UPC 的零库存规则优先。已到开始时间的间隔下架规则在启用时立即排队。手动下架会重新尝试本地目录中已被拒绝的商品 ID。',
     loading: '加载中…', page: '页码', previousPage: '上一页', nextPage: '下一页',
     viewSubmittedItems: '查看已提交的商品', viewTurnedOffItems: '查看已下架的商品', unnamedItem: '未命名商品',
     asyncPending: 'setStock 已接受请求；正在等待异步确认。', viewFailedItems: '查看失败商品',
@@ -342,7 +379,9 @@ export default function AutoTurnOffItemsPage() {
     required: 'is required', completeRequired: 'Complete name, brand, stores and UPCs.',
     addDailyTime: 'Add at least one daily time.', timeFormat: 'Times must use HH:mm format.',
     stockRange: 'Stock value must be an integer between 0 and 2,147,483,647.', endAfterStart: 'End date must be later than start date.',
-    catalogOnly: 'Turn off uses only the local brand catalog; a missing UPC is reported as failed and no menu is downloaded.',
+    rejectionPolicy: 'Rejection window', rejectionLabel: 'Minutes to wait (1–1,440)',
+    rejectionHelp: 'Applies to all rules. When DiDi reports a missing product, the first run after this window retries it. Changes apply to previous rejections and preserve execution history.',
+    catalogOnly: 'Stock 0 takes priority per store and UPC. Interval shutdowns queue on activation if their start time has passed. Manual shutdowns retry rejected item IDs from the local catalog.',
     loading: 'Loading…', page: 'Page', previousPage: 'Previous', nextPage: 'Next',
     viewSubmittedItems: 'View submitted items', viewTurnedOffItems: 'View turned-off items', unnamedItem: 'Unnamed item',
     asyncPending: 'Accepted by setStock; asynchronous confirmation is pending.', viewFailedItems: 'View failed items',
@@ -350,10 +389,11 @@ export default function AutoTurnOffItemsPage() {
     mexico: 'Mexico', colombia: 'Colombia', costaRica: 'Costa Rica',
   };
 
-  const { data: pools = [], isLoading } = useQuery<AutoTurnOffPool[]>({
+  const { data: pools = [], isLoading, isFetching, dataUpdatedAt, isError: loadFailed } = useQuery<AutoTurnOffPool[]>({
     queryKey: ['auto-turn-off-pools'],
     queryFn: () => autoTurnOffApi.listPools().then(response => response.data as AutoTurnOffPool[]),
-    refetchInterval: 5000,
+    refetchInterval: query => query.state.data?.some(pool => pool.rules.some(rule =>
+      ['running', 'pending'].includes(rule.executions?.[0]?.status ?? ''))) ? 15000 : 60000,
   });
   const { data: responsibles = [] } = useQuery<Array<{ id: string; name: string; email: string }>>({
     queryKey: ['auto-turn-off-responsibles'],
@@ -376,22 +416,28 @@ export default function AutoTurnOffItemsPage() {
       .then(response => response.data as Paginated<Shop>),
     enabled: ruleModal && !!ruleForm.brandId,
   });
-  const { data: historyResult } = useQuery<{ data: AutoTurnOffExecution[] }>({
-    queryKey: ['auto-turn-off-executions', historyPoolId],
-    queryFn: () => autoTurnOffApi.listExecutions(historyPoolId!).then(response => response.data as { data: AutoTurnOffExecution[] }),
-    enabled: !!historyPoolId,
-    refetchInterval: historyPoolId ? 5000 : false,
+  const { data: historyResult, isLoading: loadingHistory, isError: historyFailed } = useQuery<Paginated<AutoTurnOffExecution>>({
+    queryKey: ['auto-turn-off-executions', historyPoolId, historyPage],
+    queryFn: () => autoTurnOffApi.listExecutions(historyPoolId!, historyPage).then(response => response.data),
+    enabled: !!historyPoolId && !shopResultsExecutionId,
+    refetchInterval: historyPoolId && historyPage === 1 && !shopResultsExecutionId ? 15000 : false,
   });
-  const { data: shopResults, isLoading: loadingShopResults } = useQuery<{
+  const historyPages = Math.max(1, Math.ceil((historyResult?.total ?? 0) / (historyResult?.limit || 20)));
+  const { data: shopResults, isLoading: loadingShopResults, isError: resultsFailed } = useQuery<{
     data: AutoTurnOffShopExecution[]; total: number; page: number; limit: number; requestedUpcs: string[];
   }>({
-    queryKey: ['auto-turn-off-execution-shops', shopResultsExecutionId, shopResultsPage],
-    queryFn: () => autoTurnOffApi.listExecutionShops(shopResultsExecutionId!, shopResultsPage)
-      .then(response => response.data as {
-        data: AutoTurnOffShopExecution[]; total: number; page: number; limit: number; requestedUpcs: string[];
-      }),
+    queryKey: ['auto-turn-off-execution-shops', shopResultsExecutionId, shopResultsPage, shopStatus],
+    queryFn: () => autoTurnOffApi.listExecutionShops(shopResultsExecutionId!, shopResultsPage, 50, shopStatus || undefined)
+      .then(response => response.data),
     enabled: !!shopResultsExecutionId,
-    refetchInterval: shopResultsExecutionId ? 5000 : false,
+    refetchInterval: query => {
+      if (!shopResultsExecutionId) return false;
+      const live = pools.some(pool => pool.rules.some(rule => {
+        const latest = rule.executions?.[0];
+        return latest?.id === shopResultsExecutionId && ['running', 'pending'].includes(latest.status);
+      }));
+      return live || query.state.data?.data.some(shop => ['running', 'pending'].includes(shop.status)) ? 15000 : false;
+    },
   });
 
   const brands = brandsResult?.data ?? [];
@@ -406,9 +452,20 @@ export default function AutoTurnOffItemsPage() {
 
   const refreshPools = () => qc.invalidateQueries({ queryKey: ['auto-turn-off-pools'] });
 
-  const toggleShopResults = (executionId: string) => {
+  const openResults = (id: string) => {
     setShopResultsPage(1);
-    setShopResultsExecutionId(current => current === executionId ? null : executionId);
+    setShopStatus('');
+    setResultRuleName(historyResult?.data.find(item => item.id === id)?.rule.name
+      ?? pools.flatMap(pool => pool.rules).find(rule => rule.executions?.[0]?.id === id)?.name ?? '');
+    setShopResultsExecutionId(id);
+  };
+  const openHistory = (poolId: string) => {
+    setHistoryPage(1);
+    setHistoryPoolId(poolId);
+  };
+  const changeSetting = async (id: string, action: () => Promise<void>) => {
+    setError(''); setChangingId(id);
+    try { await action(); } catch (err) { setError(errorMessage(err, lang)); } finally { setChangingId(null); }
   };
 
   const openNewPool = () => {
@@ -523,7 +580,7 @@ export default function AutoTurnOffItemsPage() {
     await autoTurnOffApi.updatePool(pool.id, { active: !pool.active }); await refreshPools();
   };
   const toggleRule = async (rule: AutoTurnOffRule) => {
-    await autoTurnOffApi.updateRule(rule.id, { active: !rule.active }); await refreshPools();
+    await autoTurnOffApi.updateRule(rule.id, { active: !rule.active, expectedConfigVersion: rule.configVersion }); await refreshPools();
   };
   const removePool = async (pool: AutoTurnOffPool) => {
     if (!window.confirm(`${copy.remove} ${pool.name}?`)) return;
@@ -534,10 +591,10 @@ export default function AutoTurnOffItemsPage() {
     await autoTurnOffApi.deleteRule(rule.id); await refreshPools();
   };
   const runRule = async (rule: AutoTurnOffRule) => {
-    setRunningId(rule.id);
+    setError(''); setRunningId(rule.id);
     try {
       await autoTurnOffApi.runRule(rule.id);
-      setHistoryPoolId(rule.poolId);
+      await refreshPools();
       await qc.invalidateQueries({ queryKey: ['auto-turn-off-executions', rule.poolId] });
     } catch (err) { setError(errorMessage(err, lang)); } finally { setRunningId(null); }
   };
@@ -555,162 +612,92 @@ export default function AutoTurnOffItemsPage() {
   return (
     <>
       <Topbar breadcrumb={[{ label: t('nav.integrations') }, { label: copy.title }]} />
-      <main className="main-content">
-        <div className="page-header">
-          <div className="page-header-info">
-            <h1>{copy.title}</h1>
-            <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', marginTop: 4 }}>{copy.subtitle}</p>
-          </div>
-          <button className="btn btn-primary" onClick={openNewPool}>+ {copy.newPool}</button>
-        </div>
-
-        <div style={{ background: 'var(--orange-muted)', color: 'var(--text-secondary)', borderRadius: 8, padding: '10px 14px', fontSize: '0.8rem', marginBottom: 18 }}>
-          {copy.frequencyHelp} {copy.catalogOnly}
-        </div>
-        {error && !poolModal && !ruleModal && <div className="error-banner" style={{ marginBottom: 14 }}>{error}</div>}
-
-        {isLoading && <p style={{ color: 'var(--text-muted)' }}>{copy.loading}</p>}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {pools.map(pool => (
-            <section key={pool.id} className="card" style={{ padding: 0, overflow: 'hidden' }}>
-              <div style={{ padding: '16px 20px', display: 'flex', gap: 12, alignItems: 'center', borderBottom: '1px solid var(--border)' }}>
-                <button onClick={() => togglePool(pool)} style={pill(pool.active)}>
-                  {pool.active ? copy.active : copy.inactive}
-                </button>
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontWeight: 700 }}>{pool.name}</div>
-                  <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: 2 }}>
-                    {pool.country} · {pool.rules.length} {copy.rules}{pool.webhook ? ` · ${pool.webhook.name}` : ''}
-                  </div>
-                </div>
-                <button className="btn btn-ghost btn-sm" onClick={() => setHistoryPoolId(historyPoolId === pool.id ? null : pool.id)}>
-                  {historyPoolId === pool.id ? copy.hide : copy.history}
-                </button>
-                <button className="btn btn-ghost btn-sm" onClick={() => openEditPool(pool)}>{copy.edit}</button>
-                <button className="btn btn-ghost btn-sm" style={{ color: 'var(--red)' }} onClick={() => removePool(pool)}>{copy.remove}</button>
-                <button className="btn btn-primary btn-sm" onClick={() => openNewRule(pool.id)}>+ {copy.addRule}</button>
+      <AutoTurnOffBoard pools={pools} copy={copy} lang={lang} loading={isLoading}
+        canConfigure={hasPermission(account, 'integrations.auto_turn_off.configure')}
+        canExecute={hasPermission(account, 'integrations.auto_turn_off.execute')}
+        error={loadFailed ? loadError : !poolModal && !ruleModal ? error : ''}
+        busyId={runningId || stoppingId || changingId}
+        refreshing={isFetching} updated={dataUpdatedAt} refresh={refreshPools}
+        addRule={openNewRule} addPool={openNewPool} editRule={openEditRule} editPool={openEditPool}
+        togglePool={pool => changeSetting(pool.id, () => togglePool(pool))}
+        toggleRule={rule => changeSetting(rule.id, () => toggleRule(rule))}
+        deletePool={pool => changeSetting(pool.id, () => removePool(pool))}
+        deleteRule={rule => changeSetting(rule.id, () => removeRule(rule))}
+        run={runRule} stop={stopRule} results={openResults} history={openHistory}
+        schedule={formatRuleSchedule} status={executionStatusLabel}
+        policy={isSuperAdmin && (
+              <button className="btn btn-ghost" disabled={policy.isLoading} onClick={() => {
+                if (policy.isError) { void policy.refetch(); return; }
+                if (policy.data) { setPolicyDraft(String(policy.data.minutes)); setPolicyError(''); }
+              }}>
+                {copy.rejectionPolicy} {policy.isError ? '↻' : policy.data ? `· ${policy.data.minutes} min` : '…'}
+              </button>
+        )}
+      />
+      {historyPoolId && !shopResultsExecutionId && (
+        <Modal title={copy.history + ' · ' + (pools.find(pool => pool.id === historyPoolId)?.name || '')}
+          onClose={() => setHistoryPoolId(null)} size="wide" footer={<>
+            <button className="btn btn-ghost btn-sm" disabled={historyPage <= 1} onClick={() => setHistoryPage(historyPage - 1)}>{copy.previousPage}</button>
+            <span>{historyPage} / {historyPages}</span>
+            <button className="btn btn-ghost btn-sm" disabled={historyPage >= historyPages} onClick={() => setHistoryPage(historyPage + 1)}>{copy.nextPage}</button>
+          </>}>
+          {historyFailed ? <div className="error-banner">{loadError}</div> : loadingHistory ? copy.loading :
+            !historyResult?.data.length ? copy.noHistory : historyResult.data.map(execution => (
+            <section key={execution.id} className="ato-history">
+              <div>
+                <b>{execution.rule.name}</b> · {execution.rule.brand.brandName}
+                <small>{new Date(execution.createdAt).toLocaleString(intlLocaleForLang(lang))} · {
+                  execution.trigger === 'manual' ? copy.manual : execution.trigger === 'scheduled' ? copy.scheduled :
+                    es ? 'Inmediata' : zh ? '立即执行' : 'Immediate'}</small>
               </div>
-
-              {!pool.active && (
-                <div style={{ margin: '12px 16px 0', padding: '10px 12px', borderRadius: 8, background: 'var(--amber-bg)', border: '1px solid var(--amber-border)', color: 'var(--amber-text)', fontSize: '0.76rem', lineHeight: 1.45 }}>
-                  <strong>{copy.pausedByPool}.</strong> {copy.poolPaused}
-                </div>
-              )}
-
-              <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {pool.rules.length === 0 && <p style={{ color: 'var(--text-muted)', fontSize: '0.82rem', margin: 4 }}>{copy.noRules}</p>}
-                {pool.rules.map(rule => (
-                  <div key={rule.id} style={{ border: '1px solid var(--border)', borderRadius: 9, padding: '12px 14px', display: 'flex', alignItems: 'center', gap: 12 }}>
-                    <button onClick={() => toggleRule(rule)} style={pill(rule.active)}>
-                      {rule.active ? copy.active : copy.inactive}
-                    </button>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <strong style={{ fontSize: '0.88rem' }}>{rule.name}</strong>
-                        <span style={tag}>{rule.brand.brandName}</span>
-                        <span style={tag}>{rule.shopIds.length} {copy.stores}</span>
-                        <span style={tag}>{rule.upcs.length} {copy.items}</span>
-                        <span style={tag}>{rule.stockEndpoint}</span>
-                        <span style={tag}>{copy.stockValue}: {rule.stockValue ?? 0}</span>
-                        <span style={{ ...tag, color: 'var(--orange-dark)' }}>{formatRuleSchedule(rule, lang)}</span>
-                        <span style={{ ...tag, color: !pool.active && !['running', 'pending'].includes(rule.executions?.[0]?.status ?? '') ? 'var(--amber-text)' : rule.executions?.[0] ? statusColor[rule.executions[0].status] : rule.active ? 'var(--green-text)' : 'var(--text-muted)' }}>
-                          {copy.status}: {!pool.active && !['running', 'pending'].includes(rule.executions?.[0]?.status ?? '') ? copy.pausedByPool : rule.executions?.[0] ? executionStatusLabel(rule.executions[0].status, lang) : rule.active ? copy.scheduledStatus : copy.inactive}
-                        </span>
-                      </div>
-                      <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: 6 }}>
-                        {copy.startsAt}: {new Date(rule.startsAt).toLocaleString(intlLocaleForLang(lang))} · {copy.endsAt}: {rule.endsAt ? new Date(rule.endsAt).toLocaleString(intlLocaleForLang(lang)) : copy.noEnd} · {copy.next}: {new Date(rule.nextRunAt).toLocaleString(intlLocaleForLang(lang))} · {copy.last}: {rule.lastRunAt ? new Date(rule.lastRunAt).toLocaleString(intlLocaleForLang(lang)) : copy.never}
-                      </div>
-                      <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: 4 }}>
-                        {copy.createdBy}: {rule.createdBy?.name ?? rule.createdBy?.email ?? '—'} ({new Date(rule.createdAt).toLocaleString(intlLocaleForLang(lang))}) · {copy.updatedBy}: {rule.updatedBy?.name ?? rule.updatedBy?.email ?? '—'} ({new Date(rule.updatedAt).toLocaleString(intlLocaleForLang(lang))})
-                      </div>
-                      <details style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: 6 }}>
-                        <summary style={{ cursor: 'pointer' }}>{copy.upcGroups}: {rule.upcGroups?.length ?? 1}</summary>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingTop: 6 }}>
-                          {(rule.upcGroups?.length ? rule.upcGroups : [{ id: rule.id, name: 'Original', responsibleName: rule.createdBy?.name ?? rule.createdBy?.email ?? '—', upcs: rule.upcs, active: true }]).map(group => (
-                            <span key={group.id} style={{ ...tag, opacity: group.active ? 1 : 0.55 }}>
-                              {group.name} · {group.responsibleName} · {group.upcs.length} {copy.items}{group.active ? '' : ` · ${copy.inactive}`}
-                            </span>
-                          ))}
-                        </div>
-                      </details>
-                      {(rule.executions?.[0]?.status === 'running' || rule.executions?.[0]?.status === 'pending') && <Progress execution={rule.executions[0]} lang={lang} />}
-                      {rule.executions?.[0] && !['running', 'pending'].includes(rule.executions[0].status) && (
-                        <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: 6 }}>
-                          {rule.executions[0].shopsSucceeded ?? 0} {copy.fullShops} · {rule.executions[0].shopsPartial ?? 0} {copy.partialShops} · {rule.executions[0].shopsFailed ?? 0} {copy.failedShops} · {rule.executions[0].itemsTurnedOff ?? 0} {copy.itemUpdates} · {rule.executions[0].itemsFailed ?? 0} {copy.itemFailures}
-                        </div>
-                      )}
-                      {rule.executions?.[0]?.errorMessage && (rule.executions[0].status === 'partial_success' || rule.executions[0].status === 'failed' || rule.executions[0].status === 'cancelled') && (
-                        <div style={{ color: rule.executions[0].status === 'partial_success' ? 'var(--amber-text)' : 'var(--red-text)', fontSize: '0.72rem', marginTop: 6 }}>
-                          {copy.failureReason}: {rule.executions[0].errorMessage}
-                        </div>
-                      )}
-                    </div>
-                    <button className="btn btn-primary btn-sm" disabled={runningId === rule.id || rule.executions?.[0]?.status === 'running' || rule.executions?.[0]?.status === 'pending'} onClick={() => runRule(rule)}>
-                      {runningId === rule.id ? copy.running : copy.run}
-                    </button>
-                    {(rule.executions?.[0]?.status === 'running' || rule.executions?.[0]?.status === 'pending') && (
-                      <button className="btn btn-ghost btn-sm" style={{ color: 'var(--red)' }} disabled={stoppingId === rule.id} onClick={() => stopRule(rule)}>
-                        {stoppingId === rule.id ? copy.stopping : copy.stop}
-                      </button>
-                    )}
-                    <button className="btn btn-ghost btn-sm" onClick={() => openEditRule(rule)}>{copy.edit}</button>
-                    <button className="btn btn-ghost btn-sm" style={{ color: 'var(--red)' }} onClick={() => removeRule(rule)}>{copy.remove}</button>
-                  </div>
-                ))}
+              <div>
+                <span className={'ato-status is-' + execution.status}>{executionStatusLabel(execution.status, lang)}</span>
+                {['running','pending'].includes(execution.status) ? <Progress execution={execution} lang={lang}/> : <>
+                  <small>{execution.shopsSucceeded} {copy.fullShops} · {execution.shopsPartial} {copy.partialShops} · {execution.shopsFailed} {copy.failedShops}</small>
+                  <small>{execution.itemsTurnedOff} {copy.itemUpdates} · {execution.itemsFailed} {copy.itemFailures}</small>
+                </>}
               </div>
-
-              {historyPoolId === pool.id && (
-                <div style={{ borderTop: '1px solid var(--border)', padding: '14px 20px' }}>
-                  <div style={{ fontWeight: 700, fontSize: '0.78rem', marginBottom: 10 }}>{copy.history}</div>
-                  {(historyResult?.data ?? []).length === 0 ? (
-                    <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>{copy.noHistory}</p>
-                  ) : (historyResult?.data ?? []).map(execution => (
-                    <div key={execution.id} style={{ fontSize: '0.78rem', padding: '9px 0', borderTop: '1px solid var(--border)' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                        <strong>{execution.rule.name}</strong>
-                        <span style={{ color: 'var(--text-muted)' }}>{execution.rule.brand.brandName}</span>
-                        <span style={{ color: statusColor[execution.status], fontWeight: 700 }}>{executionStatusLabel(execution.status, lang)}</span>
-                        <span>{execution.shopsSucceeded ?? 0} {copy.fullShops}</span>
-                        <span>{execution.shopsPartial ?? 0} {copy.partialShops}</span>
-                        <span>{execution.shopsFailed ?? 0} {copy.failedShops}</span>
-                        <span>{execution.itemsTurnedOff ?? 0} {copy.itemUpdates}</span>
-                        <span>{execution.itemsFailed ?? 0} {copy.itemFailures}</span>
-                        <span style={{ marginLeft: 'auto', color: 'var(--text-muted)' }}>{copy[execution.trigger]} · {new Date(execution.createdAt).toLocaleString(intlLocaleForLang(lang))}</span>
-                        <button className="btn btn-ghost btn-sm" onClick={() => toggleShopResults(execution.id)}>
-                          {shopResultsExecutionId === execution.id ? copy.hideShopResults : copy.shopResults}
-                        </button>
-                      </div>
-                      {(execution.status === 'running' || execution.status === 'pending') && <Progress execution={execution} lang={lang} />}
-                      {execution.errorMessage && (
-                        <div style={{ color: execution.status === 'failed' ? 'var(--red-text)' : 'var(--amber-text)', fontSize: '0.72rem', marginTop: 6 }}>
-                          {copy.failureReason}: {execution.errorMessage}
-                        </div>
-                      )}
-                      {(execution.logs?.shops ?? []).filter(shop => shop.error).slice(0, 3).map(shop => (
-                        <div key={`${execution.id}-${shop.shopId}`} style={{ color: 'var(--text-muted)', fontSize: '0.7rem', marginTop: 3 }}>
-                          {shop.shopId}: {shop.error}
-                        </div>
-                      ))}
-                      {shopResultsExecutionId === execution.id && (
-                        <ShopResultsPanel
-                          result={shopResults}
-                          loading={loadingShopResults}
-                          page={shopResultsPage}
-                          setPage={setShopResultsPage}
-                          lang={lang}
-                          copy={copy}
-                        />
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
+              <button className="btn btn-ghost btn-sm" onClick={() => openResults(execution.id)}>{copy.shopResults}</button>
+              {execution.errorMessage && <p className="ato-warn">{execution.errorMessage}</p>}
             </section>
           ))}
-        </div>
-        {!isLoading && pools.length === 0 && <div style={{ textAlign: 'center', padding: 60, color: 'var(--text-muted)' }}>{copy.noPools}</div>}
-      </main>
+        </Modal>
+      )}
+      {shopResultsExecutionId && (
+        <Modal title={copy.shopResults + ' · ' + resultRuleName} size="wide" onClose={() => setShopResultsExecutionId(null)}>
+          <select className="form-input" style={{ maxWidth: 240 }} aria-label={copy.status} value={shopStatus} onChange={event => {
+            setShopResultsPage(1); setShopStatus(event.target.value);
+          }}>
+            <option value="">{es ? 'Todos los estados' : zh ? '所有状态' : 'All statuses'}</option>
+            {['failed','partial_success','done','running','pending','cancelled'].map(status => (
+              <option key={status} value={status}>{executionStatusLabel(status, lang)}</option>
+            ))}
+          </select>
+          {resultsFailed ? <div className="error-banner">{loadError}</div> :
+            <ShopResultsPanel result={shopResults} loading={loadingShopResults} page={shopResultsPage}
+              setPage={setShopResultsPage} lang={lang} copy={copy}/>}
+        </Modal>
+      )}
 
+      {isSuperAdmin && policyDraft !== null && (
+        <Modal title={copy.rejectionPolicy} onClose={() => { if (!savingPolicy) setPolicyDraft(null); }} footer={(
+          <>
+            <button className="btn btn-ghost" disabled={savingPolicy} onClick={() => setPolicyDraft(null)}>{copy.cancel}</button>
+            <button className="btn btn-primary" disabled={savingPolicy || !validMinutes || Number(policyDraft) === policy.data?.minutes} onClick={savePolicy}>
+              {savingPolicy ? copy.loading : copy.save}
+            </button>
+          </>
+        )}>
+          <div className="modal-body">
+            <label className="form-label" htmlFor="rejection-minutes">{copy.rejectionLabel}</label>
+            <input id="rejection-minutes" className="form-input" type="number" min={1} max={1440} step={1}
+              disabled={savingPolicy} value={policyDraft} aria-invalid={!validMinutes}
+              onChange={event => setPolicyDraft(event.target.value)} />
+            <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', lineHeight: 1.5, marginTop: 12 }}>{copy.rejectionHelp}</p>
+            {policyError && <div className="error-banner" role="alert">{policyError}</div>}
+          </div>
+        </Modal>
+      )}
       {poolModal && (
         <Modal title={editingPool ? copy.editPool : copy.newPool} onClose={() => setPoolModal(false)} footer={(
           <><button className="btn btn-ghost" onClick={() => setPoolModal(false)}>{copy.cancel}</button><button className="btn btn-primary" disabled={saving} onClick={savePool}>{copy.save}</button></>
@@ -854,11 +841,6 @@ export default function AutoTurnOffItemsPage() {
   );
 }
 
-const tag = { fontSize: '0.7rem', background: 'var(--surface-2)', color: 'var(--text-muted)', padding: '2px 7px', borderRadius: 999 } as const;
-const pill = (active: boolean) => ({
-  fontSize: '0.67rem', fontWeight: 700, padding: '3px 8px', borderRadius: 999, border: 'none', cursor: 'pointer',
-  background: active ? 'var(--green-bg)' : 'var(--surface-2)', color: active ? 'var(--green-text)' : 'var(--text-muted)',
-} as const);
 
 function Progress({ execution, lang }: {
   execution: Pick<AutoTurnOffExecution, 'currentStep' | 'progressPercent' | 'progressCurrent' | 'progressTotal' | 'status'>;
@@ -916,7 +898,14 @@ function ShopResultsPanel({ result, loading, page, setPage, lang, copy }: {
     <div style={{ marginTop: 10, border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden' }}>
       <div style={{ padding: '8px 10px', background: 'var(--surface-2)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <strong style={{ fontSize: '0.74rem' }}>{copy.shopResults} ({result?.total ?? 0})</strong>
-        <span style={{ color: 'var(--text-muted)', fontSize: '0.68rem' }}>{copy.page} {page}/{totalPages}</span>
+        <label style={{ color: 'var(--text-muted)', fontSize: '0.75rem' }}>
+          {copy.page}{' '}
+          <select aria-label={copy.page} disabled={!result || totalPages < 2}
+            value={page} onChange={event => setPage(Number(event.target.value))}>
+            {Array.from({ length: Math.max(page, totalPages) }, (_, index) =>
+              <option key={index} value={index + 1}>{index + 1}</option>)}
+          </select> / {result ? totalPages : '…'}
+        </label>
       </div>
       {loading && !result ? (
         <div style={{ padding: 12, color: 'var(--text-muted)' }}>{copy.loading}</div>

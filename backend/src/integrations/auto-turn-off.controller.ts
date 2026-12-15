@@ -18,6 +18,7 @@ import { Permissions } from '../access-control/permissions.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtUser } from '../auth/types/jwt-user.interface';
+import { RejectionPolicyDto } from './auto-turn-off-rejection-policy';
 import { AutoTurnOffService } from './auto-turn-off.service';
 import { CreateAutoTurnOffPoolDto } from './dto/create-auto-turn-off-pool.dto';
 import { UpdateAutoTurnOffPoolDto } from './dto/update-auto-turn-off-pool.dto';
@@ -30,6 +31,21 @@ import { UpdateAutoTurnOffRuleDto } from './dto/update-auto-turn-off-rule.dto';
 @Permissions('integrations.auto_turn_off')
 export class AutoTurnOffController {
   constructor(private readonly service: AutoTurnOffService) {}
+
+  // Override the class permission. RolesGuard otherwise allows delegated module access.
+  @Get('rejection-policy')
+  @Permissions()
+  @Roles(AccountRole.super_admin)
+  getRejectionPolicy(@CurrentUser() user: JwtUser) {
+    return this.service.getRejectionPolicy(user);
+  }
+
+  @Patch('rejection-policy')
+  @Permissions()
+  @Roles(AccountRole.super_admin)
+  setRejectionPolicy(@Body() dto: RejectionPolicyDto, @CurrentUser() user: JwtUser) {
+    return this.service.setRejectionPolicy(user, dto);
+  }
 
   @Get('pools')
   listPools() {
