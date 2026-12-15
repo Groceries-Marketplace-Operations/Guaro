@@ -6,7 +6,7 @@ import { Queue } from 'bullmq';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { decrypt } from '../common/crypto.util';
-import { AutoTurnOffCancelledError } from './auto-turn-off-api.util';
+import { AutoTurnOffCancelledError, urgentStockRun } from './auto-turn-off-api.util';
 import { timezoneForCountry } from './auto-fetch-time.util';
 import { nextAutoTurnOffOccurrence } from './auto-turn-off-time.util';
 
@@ -71,7 +71,7 @@ export class AutoTurnOffCoordinator {
       where: { id: rule.id },
       data: {
         lastRunAt: now,
-        nextRunAt: execution.trigger === 'manual'
+        nextRunAt: (execution.trigger === 'manual' || execution.trigger === 'immediate')
           && rule.stockEndpoint === 'setStock'
           && rule.nextRunAt < nextAfterCooldown
           ? nextAfterCooldown
@@ -164,6 +164,7 @@ export class AutoTurnOffCoordinator {
           data: { shopExecutionId: item.id, phase: 'local' as const },
           opts: {
             jobId: `${item.id}-local`,
+            lifo: urgentStockRun(execution.trigger, rule.stockValue),
             attempts: 1,
             removeOnComplete: 1000,
             removeOnFail: 1000,

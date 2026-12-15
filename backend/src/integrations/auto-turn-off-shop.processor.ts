@@ -8,6 +8,7 @@ import { catalogMutationResourceKey, OperationalLeaseService } from '../prisma/o
 import { WebhookSenderService } from '../webhooks/webhook-sender.service';
 import { decrypt } from '../common/crypto.util';
 import { fetchShopIdMap, getAuthToken } from '../queue/handlers/didi-food.util';
+import { rejectionMinutes, DEFAULT_REJECTION_MINUTES } from './auto-turn-off-rejection-policy';
 import { waitForShopStockSlot } from './auto-turn-off-stock-limiter';
 import {
   AutoTurnOffCancelledError,
@@ -17,6 +18,7 @@ import {
   ShopStockCandidate,
   ShopResult,
   StockEndpoint,
+  urgentStockRun,
 } from './auto-turn-off-api.util';
 
 type ShopPhase = 'local';
@@ -180,7 +182,7 @@ export class AutoTurnOffShopProcessor extends WorkerHost {
           shopId: target.shopId,
           upc: { in: rule.upcs },
         },
-        select: { upc: true, appItemId: true, name: true, available: true },
+        select: { upc: true, appItemId: true, name: true, available: true, lastSeenAt: true },
       }),
     ]);
     const catalogItems: ShopStockCandidate[] = catalogRows
@@ -193,8 +195,15 @@ export class AutoTurnOffShopProcessor extends WorkerHost {
         appItemId: item.appItemId,
         name: item.name,
         available: item.available,
+        lastSeenAt: item.lastSeenAt,
       }));
-    const cached = resolveShopStockCandidates(catalogItems, knownShopItems, rule.upcs);
+    const retryNow = urgentStockRun(execution.trigger, rule.stockValue);
+    const minutes = !retryNow && knownShopItems.some(item => !item.available)
+      ? await rejectionMinutes(await this.shopQueue.client) : DEFAULT_REJECTION_MINUTES;
+    const cached = resolveShopStockCandidates(catalogItems, knownShopItems, rule.upcs, {
+      ruleCreatedAt: rule.createdAt, retryNow, minutes,
+    });
+    const protectedItems: ShopStockCandidate[] = [];
 
     await this.advanceStep(target.id, execution.id, `matching_local_upcs:${target.shopId}`);
     await this.advanceStep(target.id, execution.id, `updating_local_stock:${target.shopId}`);
@@ -218,13 +227,31 @@ export class AutoTurnOffShopProcessor extends WorkerHost {
             await ensureCatalogActive();
           },
         );
-        await ensureCatalogActive();
-        localResult = await callStockApi(
-          endpoint,
-          authToken,
-          buildStockList(cached.candidates.map(item => item.appItemId), rule.stockValue),
-        );
-        apiCompleted = true;
+        // Recheck under the store lease after any rate-limit wait. Even an older
+        // queued positive-stock job must not undo a more recent shutdown.
+        if (rule.stockValue > 0) {
+          const now = new Date();
+          const shutdowns = await this.prisma.autoTurnOffRule.findMany({
+            where: {
+              active: true, pool: { active: true }, stockValue: 0,
+              shopIds: { has: target.shopId }, upcs: { hasSome: rule.upcs },
+              startsAt: { lte: now }, OR: [{ endsAt: null }, { endsAt: { gt: now } }],
+            },
+            select: { upcs: true },
+          });
+          const protectedUpcs = new Set(shutdowns.flatMap(other => other.upcs));
+          protectedItems.push(...cached.candidates.filter(item => protectedUpcs.has(item.upc)));
+          cached.candidates = cached.candidates.filter(item => !protectedUpcs.has(item.upc));
+        }
+        if (cached.candidates.length) {
+          await ensureCatalogActive();
+          localResult = await callStockApi(
+            endpoint,
+            authToken,
+            buildStockList(cached.candidates.map(item => item.appItemId), rule.stockValue),
+          );
+          apiCompleted = true;
+        }
       } catch (error) {
         const reason = (error as Error).message;
         localResult = {
@@ -252,7 +279,7 @@ export class AutoTurnOffShopProcessor extends WorkerHost {
     }));
     const unavailableFailures = cached.unavailableUpcs.map(upc => ({
       upc,
-      reason: 'All known app_item_id candidates were rejected by this store in an earlier execution',
+      reason: `DiDi rejected the store's app_item_id within the last ${minutes} min. Retry on the next run after that window or run stock 0 manually now.`,
     }));
     const catalogByItemId = new Map(cached.candidates.map(item => [item.appItemId, item]));
     const apiFailedItems = (localResult.failedItems ?? []).map(item => {
@@ -262,15 +289,19 @@ export class AutoTurnOffShopProcessor extends WorkerHost {
         upc: item.upc ?? catalogItem?.upc,
       };
     });
-    const failedItems = [...apiFailedItems, ...missingFailures, ...unavailableFailures];
-    const itemsFailed = localResult.itemsFailed + cached.missingUpcs.length + cached.unavailableUpcs.length;
+    const conflicts = protectedItems.map(({ upc, appItemId }) => ({
+      upc, appItemId, reason: 'An active stock 0 rule protects this UPC in this store',
+    }));
+    const failedItems = [...apiFailedItems, ...missingFailures, ...unavailableFailures, ...conflicts];
+    const itemsFailed = localResult.itemsFailed + cached.missingUpcs.length + cached.unavailableUpcs.length + conflicts.length;
     const errors = [
       localResult.error,
+      conflicts.length ? `${conflicts.length} item(s) protected by an active stock 0 rule` : undefined,
       cached.missingUpcs.length > 0
         ? `${cached.missingUpcs.length} UPC(s) are missing from the local brand catalog`
         : undefined,
       cached.unavailableUpcs.length > 0
-        ? `${cached.unavailableUpcs.length} UPC(s) have no valid app_item_id candidate for this store`
+        ? `${cached.unavailableUpcs.length} UPC(s) temporarily skipped after a DiDi rejection within ${minutes} min`
         : undefined,
     ].filter((value): value is string => Boolean(value));
     const successfulItems = (localResult.successfulItems ?? []).map(item => {
@@ -581,6 +612,7 @@ export class AutoTurnOffShopProcessor extends WorkerHost {
         data: { shopExecutionId: shop.id, phase: 'local' as const },
         opts: {
           jobId: `${shop.id}-local`,
+          lifo: urgentStockRun(execution.trigger, execution.rule.stockValue),
           attempts: 1,
           removeOnComplete: 1000,
           removeOnFail: 1000,

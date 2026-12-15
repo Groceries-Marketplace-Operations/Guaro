@@ -668,6 +668,8 @@ export const integrationsApi = {
 
 /* ── Integrations: Auto Turn Off Items ─────────────────────────────────── */
 export const autoTurnOffApi = {
+  getRejectionPolicy: () => client.get<{ minutes: number }>('/integrations/auto-turn-off/rejection-policy'),
+  setRejectionPolicy: (minutes: number) => client.patch<{ minutes: number }>('/integrations/auto-turn-off/rejection-policy', { minutes }),
   listPools: () => client.get('/integrations/auto-turn-off/pools'),
   listResponsibles: () => client.get('/integrations/auto-turn-off/responsibles'),
   createPool: (data: object) => client.post('/integrations/auto-turn-off/pools', data),
