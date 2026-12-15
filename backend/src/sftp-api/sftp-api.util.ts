@@ -68,7 +68,7 @@ function normalizeProductCode(value: string) {
   return /^[\p{L}\p{N}]+\.0$/u.test(value) ? value.slice(0, -2) : value;
 }
 
-export function parseFile(content: string, fileName: string, config: ParseConfig, mode: Mode, reports: string[] = []) {
+export function parseFile(content: string, fileName: string, config: ParseConfig, mode: Mode, reports: string[] = [], allowedShops?: ReadonlySet<string>) {
   // Configuration errors must fail the file, not be treated as bad products.
   const columns = new Map(Object.entries(config.mapping).filter(([, column]) => column).map(([name, column]) => [name, columnIndex(column)]));
   const rows = parseDelimitedRows(content, config.delimiter);
@@ -79,6 +79,7 @@ export function parseFile(content: string, fileName: string, config: ParseConfig
   const stores = new Map<string, Map<string, Item>>();
   const selections = new Map<string, { price?: number; row: number }>();
   const discarded = new Map<string, number>();
+  let excludedRows = 0;
   rows.forEach((row, index) => {
     let shop = fileShop ?? '';
     let id = '';
@@ -91,6 +92,10 @@ export function parseFile(content: string, fileName: string, config: ParseConfig
       }
       const field = (name: string) => columns.has(name) ? (row[columns.get(name)!] ?? '').trim() : '';
       shop = config.shopSource === 'filename' ? fileShop! : field('app_shop_id');
+      if (shop && allowedShops && !allowedShops.has(shop)) {
+        excludedRows++;
+        return;
+      }
       id = normalizeProductCode(field('app_item_id'));
       if (!shop || !id || shop.length > 100 || id.length > 100) throw new Error('Falta app_shop_id o app_item_id válido');
       if (!stores.has(shop)) stores.set(shop, new Map());
@@ -155,6 +160,8 @@ export function parseFile(content: string, fileName: string, config: ParseConfig
   });
   for (const [shop, count] of discarded) reports.push(`Tienda ${shop}: ${count} filas descartadas por el límite de 30,000 productos únicos. Se conservan los primeros 30,000 IDs; sus duplicados se comparan por precio.`);
   for (const [shop, items] of stores) if (!items.size) stores.delete(shop);
+  if (excludedRows) reports.push(`${excludedRows} filas omitidas por pertenecer a tiendas no registradas en la marca.`);
+  if (excludedRows === rows.length) return stores;
   if (!stores.size) throw new Error(reports.length ? reports.join('\n') + '\nEl archivo no contiene productos válidos para enviar' : 'El archivo no contiene productos válidos para enviar');
   return stores;
 }

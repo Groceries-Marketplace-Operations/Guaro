@@ -43,6 +43,10 @@ function harness(mode: 'full' | 'delta', options: { fail?: boolean; reject?: boo
     return new Response(JSON.stringify({ errno: options.reject || options.rejectShop === shop ? 1 : 0, data: { taskID: '1234567890123456789', auth_token: 'private-token' } }), { status: 200 });
   });
   const prisma: any = {
+    shop: { findMany: async ({ where }: any) => {
+      assert.deepEqual(where, { brandId: 'brand', deletedAt: null });
+      return ['0043', '0044', '0045', '0046', '0047', '0048', '01', '02', '03'].map(appShopId => ({ appShopId }));
+    } },
     brand: { findFirst: async () => ({ country: 'MX' }) },
     application: { findFirst: async () => application },
     sftpApplication: { findFirst: async () => sftpApplication },
@@ -70,6 +74,46 @@ function harness(mode: 'full' | 'delta', options: { fail?: boolean; reject?: boo
   const processor = new SftpApiProcessor(prisma, { getOrThrow: () => key } as any, { acquire: async (app: string, shop: string, check: () => Promise<void>) => { await check(); limits.push(app + ':' + shop); return async () => { limits.push('cooldown'); }; } } as any);
   return { processor, prisma, run, rule, uploads, posts, application, sftpApplication, connections, requests, paths, files, records, limits };
 }
+
+for (const mode of ['full', 'delta'] as const) {
+  test(`${mode}: skip unregistered filename IDs before download, registration and auth`, async () => {
+    const h = harness(mode, { files: [{ name: '0043.csv' }, { name: '9999.csv' }] });
+    try {
+      await h.processor.process({ data: { runId: 'run' } } as any);
+      assert.deepEqual(h.paths.get, ['/upload/0043.csv']);
+      assert.deepEqual(h.records.map(r => r.fileName), ['0043.csv']);
+      assert.deepEqual(h.uploads.map(u => u.shopId), ['0043']);
+      assert.equal(h.requests.length, 2);
+      assert.equal((h.run as any).filesSkipped, 1);
+    } finally { mock.restoreAll(); }
+  });
+
+  test(`${mode}: filter shared files before validating products and skip unrelated files`, async () => {
+    const h = harness(mode, { files: [
+      { name: 'mixed.csv', content: '43|bad|x|invalid|bad\n0043|001|Pan|10|2\n9999|002|Agua|12|3' },
+      { name: 'other.csv', content: '9999|003|Pan|10|2' },
+    ] });
+    Object.assign(h.rule, { shopSource: 'column', mapping: { app_shop_id: 'A', app_item_id: 'B', upc: 'B', item_name: 'C', price: 'D', stock: 'E' } });
+    try {
+      await h.processor.process({ data: { runId: 'run' } } as any);
+      assert.equal(h.run.status, mode === 'full' ? 'accepted' : 'succeeded');
+      assert.deepEqual(h.uploads.map(u => u.shopId), ['0043']);
+      assert.equal(h.requests.length, 2);
+      assert.equal(h.records.find(r => r.fileName === 'other.csv').status, 'excluded');
+      assert.match(h.records.find(r => r.fileName === 'mixed.csv').error, /^2 filas omitidas/);
+    } finally { mock.restoreAll(); }
+  });
+}
+
+test('empty brand catalog never connects to SFTP or DiDi', async () => {
+  const h = harness('delta');
+  h.prisma.shop.findMany = async () => [];
+  try {
+    await h.processor.process({ data: { runId: 'run' } } as any);
+    assert.equal(h.run.status, 'no_files');
+    assert.equal(h.connections.length + h.requests.length, 0);
+  } finally { mock.restoreAll(); }
+});
 
 test('full processes more than 100 MiB with encrypted staging and cleans up afterward', async () => {
   const h = harness('full', { files: Array.from({ length: 6 }, (_, i) => ({ name: `00${43 + i}.csv` })) });
@@ -125,7 +169,7 @@ for (const [count, size, error] of [[501, 1, /501 archivos.*500/], [21, 25 * 102
   test(`volume limit rejects ${count} files of ${size} bytes before downloading`, async () => {
     const h = harness('full');
     mock.method(SftpClient.prototype, 'list', async () => Array.from({ length: count }, (_, i) => ({
-      name: `${i}.csv`, type: '-', size, modifyTime: Date.now() - 120_000,
+      name: `${i}_0043.csv`, type: '-', size, modifyTime: Date.now() - 120_000,
     })));
     try {
       await h.processor.process({ data: { runId: 'run' } } as any);

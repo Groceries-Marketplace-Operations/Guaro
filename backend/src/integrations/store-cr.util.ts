@@ -21,8 +21,10 @@ export function storeCrDecision(completed: number, cancelled: number, unknown: n
   const total = completed + cancelled;
   const cr = total ? 100 * completed / total : null;
   const streak = consecutiveLimit > 0 && consecutiveCount >= consecutiveLimit;
-  return { cr, reason: unknown ? 'incomplete' : total < minimum ? 'insufficient_orders'
-    : streak || (cr !== null && cr <= threshold + 1e-9) ? 'closure_requested' : 'healthy' };
+  const lowCr = total >= minimum && cr !== null && cr < threshold;
+  const reason = unknown ? 'incomplete' : streak || lowCr ? 'closure_requested'
+    : total < minimum ? 'insufficient_orders' : 'healthy';
+  return { cr, reason };
 }
 
 export function closureDestination(base?: string, group?: string) {

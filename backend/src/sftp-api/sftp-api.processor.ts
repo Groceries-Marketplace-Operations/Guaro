@@ -53,6 +53,14 @@ export class SftpApiProcessor extends WorkerHost {
     let stagingDirectory: string | undefined;
     try {
       const { application, sftpApplication } = await resolveSftpApiApplications(this.prisma, rule);
+      const shops = await this.prisma.shop.findMany({
+        where: { brandId: rule.brandId, deletedAt: null }, select: { appShopId: true },
+      });
+      const allowedShops = new Set(shops.map(shop => shop.appShopId).filter(Boolean));
+      if (!allowedShops.size) {
+        await this.finish(id, 'no_files', 'La marca no tiene tiendas registradas para actualizar.');
+        return;
+      }
       const rootPath = posix.normalize(sftpApplication.rootPath?.trim() || '/upload');
       if (!rootPath.startsWith('/') || rootPath.includes('\0')) throw new Error('La ruta raíz de la aplicación SFTP debe ser una ruta absoluta válida');
       const key = this.config.getOrThrow<string>('APP_SECRET_ENCRYPTION_KEY');
@@ -70,12 +78,20 @@ export class SftpApiProcessor extends WorkerHost {
         where: { ruleId: rule.id, fileName: { in: eligible.map(e => e.name) } }, select: { fileName: true },
       });
       const knownNames = new Set(known.map(file => file.fileName));
-      const selected = eligible.filter(entry => !knownNames.has(entry.name));
+      const fresh = eligible.filter(entry => !knownNames.has(entry.name));
+      const captures = rule.shopSource === 'filename' ? regexMatches(rule.shopRegex, fresh.map(f => f.name)) : null;
+      const invalidNames = new Set<string>();
+      // Keep malformed names for a configuration error, but never download unrelated stores.
+      const selected = fresh.filter((_, index) => {
+        const shop = captures?.[index]?.[1];
+        if (captures && !shop) invalidNames.add(fresh[index].name);
+        return !shop || allowedShops.has(shop);
+      });
       skipped = eligible.length - selected.length;
       await this.prisma.sftpApiRun.update({ where: { id }, data: { filesSkipped: skipped } });
       if (!selected.length) {
         await this.prisma.sftpApiRule.update({ where: { id: rule.id }, data: { lastReadAt: new Date() } });
-        await this.finish(id, 'no_files', 'No hay archivos nuevos que cumplan el regex y la antigüedad configurada.');
+        await this.finish(id, 'no_files', 'No hay archivos nuevos elegibles para las tiendas registradas de la marca.');
         return;
       }
       // Full uses the latest snapshot per store, delta applies files oldest first.
@@ -91,6 +107,9 @@ export class SftpApiProcessor extends WorkerHost {
           modifiedAt: new Date(entry.modifyTime), status: 'processing' }], skipDuplicates: true });
         if (!marker.count) { skipped++; continue; }
         try {
+          if (invalidNames.has(entry.name)) {
+            throw new Error('El regex de tienda debe capturar el app_shop_id en su primer grupo');
+          }
           if (entry.size > MAX_FILE_BYTES) throw new Error(`${entry.name} supera 25 MB`);
           const chunks: Buffer[] = [];
           let bytes = 0;
@@ -106,7 +125,12 @@ export class SftpApiProcessor extends WorkerHost {
           const buffer = Buffer.concat(chunks);
           const content = decodeFile(buffer, rule);
           const reports: string[] = [];
-          const stores = parseFile(content, entry.name, rule as unknown as ParseConfig, run.mode as Mode, reports);
+          const stores = parseFile(content, entry.name, rule as unknown as ParseConfig, run.mode as Mode, reports, allowedShops);
+          if (!stores.size) {
+            skipped++;
+            await this.completeFile(rule.id, entry.name, 'excluded', reports.join('\n'));
+            continue;
+          }
           appendAdditionalProducts(stores, rule.additionalProducts, run.mode as Mode, reports);
           const newName = rule.renameFile ? renamedFile(entry.name, rule.renameRegex, rule.renameReplacement) : entry.name;
           if (newName !== entry.name && await client.exists(posix.join(rootPath, newName))) throw new Error('El nombre de destino ya existe: ' + newName);
@@ -124,6 +148,12 @@ export class SftpApiProcessor extends WorkerHost {
           failed++;
           await this.completeFile(rule.id, entry.name, 'failed', safeError(error));
         }
+      }
+      if (!parsed.length && !failed) {
+        await this.prisma.sftpApiRun.update({ where: { id }, data: { filesSkipped: skipped } });
+        await this.prisma.sftpApiRule.update({ where: { id: rule.id }, data: { lastReadAt: new Date() } });
+        await this.finish(id, 'no_files', 'Sin productos nuevos para tiendas registradas de esta marca.');
+        return;
       }
       if (!rule.renameFile) await client.end().catch(() => undefined);
       // Validate the entire selection before replacing any remote menu.
