@@ -173,6 +173,29 @@ export default function AutoTurnOffItemsPage() {
   const es = lang === 'es';
   const zh = lang === 'zh-CN';
   const qc = useQueryClient();
+  const isSuperAdmin = account?.roles.includes('super_admin') ?? false;
+  const [policyDraft, setPolicyDraft] = useState<string | null>(null);
+  const [policyError, setPolicyError] = useState('');
+  const [savingPolicy, setSavingPolicy] = useState(false);
+  const policyKey = ['auto-turn-off-rejection-policy', account?.id];
+  const policy = useQuery({
+    queryKey: policyKey,
+    queryFn: () => autoTurnOffApi.getRejectionPolicy().then(response => response.data),
+    enabled: isSuperAdmin,
+  });
+  const validMinutes = policyDraft !== null && /^\d+$/.test(policyDraft)
+    && Number(policyDraft) >= 1 && Number(policyDraft) <= 1440;
+  const savePolicy = async () => {
+    if (!validMinutes || savingPolicy || !isSuperAdmin) return;
+    setSavingPolicy(true);
+    setPolicyError('');
+    try {
+      const { data } = await autoTurnOffApi.setRejectionPolicy(Number(policyDraft));
+      qc.setQueryData(policyKey, data);
+      setPolicyDraft(null);
+    } catch (err) { setPolicyError(errorMessage(err, lang)); }
+    finally { setSavingPolicy(false); }
+  };
   const [poolModal, setPoolModal] = useState(false);
   const [ruleModal, setRuleModal] = useState(false);
   const [editingPool, setEditingPool] = useState<AutoTurnOffPool | null>(null);
@@ -236,7 +259,9 @@ export default function AutoTurnOffItemsPage() {
     required: 'es obligatorio', completeRequired: 'Completa nombre, marca, tiendas y UPCs.',
     addDailyTime: 'Agrega al menos una hora diaria.', timeFormat: 'Las horas deben usar el formato HH:mm.',
     stockRange: 'El valor de stock debe ser un entero entre 0 y 2,147,483,647.', endAfterStart: 'La fecha de término debe ser posterior al inicio.',
-    catalogOnly: 'El apagado usa exclusivamente el catálogo local de la marca; si falta un UPC se reporta como fallido y no se descarga el menú.',
+    rejectionPolicy: 'Vigencia de rechazos', rejectionLabel: 'Minutos de espera (1–1,440)',
+    rejectionHelp: 'Aplica a todas las reglas. Si DiDi indica que un producto no existe en la tienda, se vuelve a intentar en la primera ejecución que ocurra después de este plazo. Cambiarlo también afecta los rechazos anteriores y conserva el historial de ejecuciones.',
+    catalogOnly: 'El stock 0 tiene prioridad por tienda y UPC. El apagado por intervalo entra en la cola al activarlo si ya llegó su hora de inicio. Ejecutarlo manualmente vuelve a probar los ID rechazados que siguen en el catálogo local.',
     loading: 'Cargando…', page: 'Página', previousPage: 'Anterior', nextPage: 'Siguiente',
     viewSubmittedItems: 'Ver items enviados', viewTurnedOffItems: 'Ver items apagados', unnamedItem: 'Sin nombre',
     asyncPending: 'Solicitud aceptada por setStock; pendiente de confirmación asíncrona.', viewFailedItems: 'Ver items fallidos',
@@ -289,7 +314,9 @@ export default function AutoTurnOffItemsPage() {
     required: '为必填项', completeRequired: '请填写名称、品牌、店铺和 UPC。',
     addDailyTime: '请至少添加一个每日时间。', timeFormat: '时间必须使用 HH:mm 格式。',
     stockRange: '库存值必须是 0 到 2,147,483,647 之间的整数。', endAfterStart: '结束日期必须晚于开始日期。',
-    catalogOnly: '下架操作仅使用品牌的本地目录；缺失的 UPC 将记为失败，且不会下载菜单。',
+    rejectionPolicy: '拒绝记录有效期', rejectionLabel: '等待分钟数（1–1,440）',
+    rejectionHelp: '适用于所有规则。如果 DiDi 返回门店商品不存在，将在等待时间结束后的首次执行中重试。修改也适用于之前的拒绝记录，不会删除执行历史。',
+    catalogOnly: '同一门店和 UPC 的零库存规则优先。已到开始时间的间隔下架规则在启用时立即排队。手动下架会重新尝试本地目录中已被拒绝的商品 ID。',
     loading: '加载中…', page: '页码', previousPage: '上一页', nextPage: '下一页',
     viewSubmittedItems: '查看已提交的商品', viewTurnedOffItems: '查看已下架的商品', unnamedItem: '未命名商品',
     asyncPending: 'setStock 已接受请求；正在等待异步确认。', viewFailedItems: '查看失败商品',
@@ -342,7 +369,9 @@ export default function AutoTurnOffItemsPage() {
     required: 'is required', completeRequired: 'Complete name, brand, stores and UPCs.',
     addDailyTime: 'Add at least one daily time.', timeFormat: 'Times must use HH:mm format.',
     stockRange: 'Stock value must be an integer between 0 and 2,147,483,647.', endAfterStart: 'End date must be later than start date.',
-    catalogOnly: 'Turn off uses only the local brand catalog; a missing UPC is reported as failed and no menu is downloaded.',
+    rejectionPolicy: 'Rejection window', rejectionLabel: 'Minutes to wait (1–1,440)',
+    rejectionHelp: 'Applies to all rules. When DiDi reports a missing product, the first run after this window retries it. Changes apply to previous rejections and preserve execution history.',
+    catalogOnly: 'Stock 0 takes priority per store and UPC. Interval shutdowns queue on activation if their start time has passed. Manual shutdowns retry rejected item IDs from the local catalog.',
     loading: 'Loading…', page: 'Page', previousPage: 'Previous', nextPage: 'Next',
     viewSubmittedItems: 'View submitted items', viewTurnedOffItems: 'View turned-off items', unnamedItem: 'Unnamed item',
     asyncPending: 'Accepted by setStock; asynchronous confirmation is pending.', viewFailedItems: 'View failed items',
@@ -561,7 +590,17 @@ export default function AutoTurnOffItemsPage() {
             <h1>{copy.title}</h1>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', marginTop: 4 }}>{copy.subtitle}</p>
           </div>
-          <button className="btn btn-primary" onClick={openNewPool}>+ {copy.newPool}</button>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {isSuperAdmin && (
+              <button className="btn btn-ghost" disabled={policy.isLoading} onClick={() => {
+                if (policy.isError) { void policy.refetch(); return; }
+                if (policy.data) { setPolicyDraft(String(policy.data.minutes)); setPolicyError(''); }
+              }}>
+                {copy.rejectionPolicy} {policy.isError ? '↻' : policy.data ? `· ${policy.data.minutes} min` : '…'}
+              </button>
+            )}
+            <button className="btn btn-primary" onClick={openNewPool}>+ {copy.newPool}</button>
+          </div>
         </div>
 
         <div style={{ background: 'var(--orange-muted)', color: 'var(--text-secondary)', borderRadius: 8, padding: '10px 14px', fontSize: '0.8rem', marginBottom: 18 }}>
@@ -711,6 +750,25 @@ export default function AutoTurnOffItemsPage() {
         {!isLoading && pools.length === 0 && <div style={{ textAlign: 'center', padding: 60, color: 'var(--text-muted)' }}>{copy.noPools}</div>}
       </main>
 
+      {isSuperAdmin && policyDraft !== null && (
+        <Modal title={copy.rejectionPolicy} onClose={() => { if (!savingPolicy) setPolicyDraft(null); }} footer={(
+          <>
+            <button className="btn btn-ghost" disabled={savingPolicy} onClick={() => setPolicyDraft(null)}>{copy.cancel}</button>
+            <button className="btn btn-primary" disabled={savingPolicy || !validMinutes || Number(policyDraft) === policy.data?.minutes} onClick={savePolicy}>
+              {savingPolicy ? copy.loading : copy.save}
+            </button>
+          </>
+        )}>
+          <div className="modal-body">
+            <label className="form-label" htmlFor="rejection-minutes">{copy.rejectionLabel}</label>
+            <input id="rejection-minutes" className="form-input" type="number" min={1} max={1440} step={1}
+              disabled={savingPolicy} value={policyDraft} aria-invalid={!validMinutes}
+              onChange={event => setPolicyDraft(event.target.value)} />
+            <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', lineHeight: 1.5, marginTop: 12 }}>{copy.rejectionHelp}</p>
+            {policyError && <div className="error-banner" role="alert">{policyError}</div>}
+          </div>
+        </Modal>
+      )}
       {poolModal && (
         <Modal title={editingPool ? copy.editPool : copy.newPool} onClose={() => setPoolModal(false)} footer={(
           <><button className="btn btn-ghost" onClick={() => setPoolModal(false)}>{copy.cancel}</button><button className="btn btn-primary" disabled={saving} onClick={savePool}>{copy.save}</button></>

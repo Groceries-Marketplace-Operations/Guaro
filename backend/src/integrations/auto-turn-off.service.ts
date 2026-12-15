@@ -1,8 +1,8 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
-import { AutoOpenStatus, Country, Prisma } from '@prisma/client';
+import { AutoOpenStatus, AutoTurnOffRule, Country, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { JwtUser } from '../auth/types/jwt-user.interface';
 import { CreateAutoTurnOffPoolDto } from './dto/create-auto-turn-off-pool.dto';
@@ -11,6 +11,7 @@ import { CreateAutoTurnOffRuleDto } from './dto/create-auto-turn-off-rule.dto';
 import { UpdateAutoTurnOffRuleDto } from './dto/update-auto-turn-off-rule.dto';
 import { AutoTurnOffUpcGroupDto } from './dto/auto-turn-off-upc-group.dto';
 import { timezoneForCountry } from './auto-fetch-time.util';
+import { rejectionMinutes, REJECTION_MINUTES_KEY, RejectionPolicyDto } from './auto-turn-off-rejection-policy';
 import { AutoTurnOffScheduleMode, nextAutoTurnOffOccurrence } from './auto-turn-off-time.util';
 
 const RULE_INCLUDE = {
@@ -63,6 +64,8 @@ type StoredUpcGroup = {
 
 @Injectable()
 export class AutoTurnOffService {
+  private readonly logger = new Logger(AutoTurnOffService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     @InjectQueue('auto-turn-off-MX') private readonly mexicoQueue: Queue,
@@ -70,6 +73,26 @@ export class AutoTurnOffService {
     @InjectQueue('auto-turn-off-CR') private readonly costaRicaQueue: Queue,
     @InjectQueue('auto-turn-off-shop') private readonly shopQueue: Queue,
   ) {}
+
+  private async requireSuperAdmin(user: JwtUser) {
+    if (!user.roles.includes('super_admin') || !await this.prisma.account.findFirst({
+      where: { id: user.id, deletedAt: null, roles: { has: 'super_admin' } },
+      select: { id: true },
+    })) throw new ForbiddenException('Super administrator required');
+  }
+
+  async getRejectionPolicy(user: JwtUser) {
+    await this.requireSuperAdmin(user);
+    return { minutes: await rejectionMinutes(await this.shopQueue.client) };
+  }
+
+  async setRejectionPolicy(user: JwtUser, { minutes }: RejectionPolicyDto) {
+    await this.requireSuperAdmin(user);
+    const store = await this.shopQueue.client;
+    await store.set(REJECTION_MINUTES_KEY, String(minutes));
+    this.logger.log(`Auto Turn Off rejection window set to ${minutes} min by ${user.id}`);
+    return { minutes };
+  }
 
   listPools() {
     return this.prisma.autoTurnOffPool.findMany({
@@ -170,9 +193,9 @@ export class AutoTurnOffService {
     const startsAt = new Date(dto.startsAt);
     const endsAt = dto.endsAt ? new Date(dto.endsAt) : null;
     this.validateLifetime(startsAt, endsAt, dto.active ?? true);
-    if (dto.active ?? true) await this.validateNoActiveShopConflicts(shopIds, dto.stockEndpoint);
+    if (dto.active ?? true) await this.validateNoActiveShopConflicts(shopIds, dto.stockEndpoint, upcs, dto.stockValue ?? 0, startsAt, endsAt);
 
-    return this.prisma.autoTurnOffRule.create({
+    const rule = await this.prisma.autoTurnOffRule.create({
       data: {
         poolId,
         brandId: dto.brandId,
@@ -201,6 +224,8 @@ export class AutoTurnOffService {
       },
       include: RULE_INCLUDE,
     });
+    if (pool.active) await this.startShutdown(rule);
+    return rule;
   }
 
   async findRule(id: string) {
@@ -249,7 +274,6 @@ export class AutoTurnOffService {
       : [];
     await this.validateBrand(brandId, pool.country);
     this.validateEndpointLimits(stockEndpoint, intervalMinutes, upcs.length, scheduleMode, executionTimes);
-    if (dto.active ?? current.active) await this.validateNoActiveShopConflicts(shopIds, stockEndpoint, id);
 
     const intervalChanged = dto.intervalMinutes !== undefined && dto.intervalMinutes !== current.intervalMinutes;
     const scheduleChanged = dto.scheduleMode !== undefined && dto.scheduleMode !== current.scheduleMode;
@@ -263,9 +287,12 @@ export class AutoTurnOffService {
       ? current.endsAt
       : (dto.endsAt ? new Date(dto.endsAt) : null);
     this.validateLifetime(startsAt, endsAt, dto.active ?? current.active);
+    if (dto.active ?? current.active) await this.validateNoActiveShopConflicts(
+      shopIds, stockEndpoint, upcs, dto.stockValue ?? current.stockValue, startsAt, endsAt, id,
+    );
 
     try {
-      return await this.prisma.autoTurnOffRule.update({
+      const updated = await this.prisma.autoTurnOffRule.update({
       where: dto.expectedConfigVersion !== undefined ? { id, configVersion: current.configVersion } : { id },
       data: {
         name: dto.name?.trim(),
@@ -296,6 +323,15 @@ export class AutoTurnOffService {
       },
       include: RULE_INCLUDE,
       });
+      const added = (before: string[], after: string[]) => {
+        const previous = new Set(before);
+        return after.some(value => !previous.has(value));
+      };
+      if (pool.active && (wasActivated || brandId !== current.brandId || current.stockValue !== updated.stockValue
+        || added(current.upcs, upcs) || added(current.shopIds, shopIds))) {
+        await this.startShutdown(updated);
+      }
+      return updated;
     } catch (error) {
       if (dto.expectedConfigVersion !== undefined && (error as { code?: string }).code === 'P2025') {
         throw new ConflictException('Rule was modified by another user. Reload it before saving.');
@@ -317,7 +353,7 @@ export class AutoTurnOffService {
       if (rule.active) await this.prisma.autoTurnOffRule.update({ where: { id }, data: { active: false, configVersion: { increment: 1 } } });
       throw new BadRequestException('This rule has already reached its automatic end date');
     }
-    await this.validateNoActiveShopConflicts(rule.shopIds, rule.stockEndpoint, id);
+    await this.validateNoActiveShopConflicts(rule.shopIds, rule.stockEndpoint, rule.upcs, rule.stockValue, now, rule.endsAt, id);
     const activeExecution = await this.prisma.autoTurnOffExecution.findFirst({
       where: { ruleId: id, status: { in: ['pending', 'running'] } },
       select: { id: true },
@@ -389,7 +425,30 @@ export class AutoTurnOffService {
     };
   }
 
-  async enqueueExecution(poolId: string, ruleId: string, trigger: 'manual' | 'scheduled') {
+  // Keep explicit future starts and daily schedules. A new or expanded interval
+  // shutdown goes straight to the queue, without waiting for the next cron tick.
+  private async startShutdown(rule: AutoTurnOffRule) {
+    const now = new Date();
+    if (!rule.active || rule.stockValue !== 0 || rule.scheduleMode !== 'interval'
+      || rule.startsAt > now || (rule.endsAt && rule.endsAt <= now)) return;
+    const earliest = rule.stockEndpoint === 'setStock' && rule.lastRunAt
+      ? new Date(Math.max(now.getTime(), rule.lastRunAt.getTime() + 600_000)) : now;
+    if (earliest <= now) {
+      try {
+        await this.enqueueExecution(rule.poolId, rule.id, 'immediate');
+        return;
+      } catch (error) {
+        // The unique active-execution index also protects edits during a run.
+        this.logger.warn(`Deferred shutdown ${rule.id}: ${(error as Error).message}`);
+      }
+    }
+    await this.prisma.autoTurnOffRule.updateMany({
+      where: { id: rule.id, active: true, configVersion: rule.configVersion },
+      data: { nextRunAt: earliest },
+    });
+  }
+
+  async enqueueExecution(poolId: string, ruleId: string, trigger: 'manual' | 'scheduled' | 'immediate') {
     const pool = await this.prisma.autoTurnOffPool.findUnique({ where: { id: poolId }, select: { country: true } });
     if (!pool) throw new NotFoundException('Auto turn off pool not found');
     let execution;
@@ -415,7 +474,9 @@ export class AutoTurnOffService {
     try {
       // DiDi only accepts one Stock API request per store every 10 minutes.
       // Disable BullMQ's global quick retries to avoid violating that limit.
-      await this.coordinatorQueue(pool.country).add('turn-off-items', { executionId: execution.id }, { jobId: execution.id, attempts: 1 });
+      await this.coordinatorQueue(pool.country).add('turn-off-items', { executionId: execution.id }, {
+        jobId: execution.id, attempts: 1, lifo: trigger !== 'scheduled',
+      });
       return execution;
     } catch (error) {
       await this.prisma.autoTurnOffExecution.update({
@@ -748,8 +809,31 @@ export class AutoTurnOffService {
   private async validateNoActiveShopConflicts(
     shopIds: string[],
     stockEndpoint: string,
+    upcs: string[],
+    stockValue: number,
+    startsAt: Date,
+    endsAt: Date | null,
     excludeRuleId?: string,
   ) {
+    if (stockValue > 0) {
+      const shutdown = await this.prisma.autoTurnOffRule.findFirst({
+        where: {
+          active: true, pool: { active: true }, stockValue: 0,
+          shopIds: { hasSome: shopIds }, upcs: { hasSome: upcs },
+          startsAt: endsAt ? { lt: endsAt } : undefined,
+          OR: [{ endsAt: null }, { endsAt: { gt: new Date(Math.max(Date.now(), startsAt.getTime())) } }],
+          ...(excludeRuleId ? { id: { not: excludeRuleId } } : {}),
+        },
+        select: { name: true, shopIds: true, upcs: true },
+      });
+      if (shutdown) {
+        const ids = new Set(shopIds);
+        const codes = new Set(upcs);
+        throw new BadRequestException(
+          `Stock 0 takes priority. Shop ${shutdown.shopIds.find(id => ids.has(id))} and UPC ${shutdown.upcs.find(upc => codes.has(upc))} are protected by "${shutdown.name}".`,
+        );
+      }
+    }
     if (stockEndpoint !== 'setStock') return;
     const activeRules = await this.prisma.autoTurnOffRule.findMany({
       where: {
