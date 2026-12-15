@@ -678,6 +678,7 @@ export interface AutoOpenStoreSummary {
   totalStores: number;
   includedStores: number;
   emergencyProtectedStores: number;
+  crProtectedStores: number;
   configurationBlockedStores: number;
   calculatedAt?: string;
 }
@@ -685,6 +686,7 @@ export interface AutoOpenStoreSummary {
 export type AutoOpenStoreInclusion =
   | 'included'
   | 'emergency'
+  | 'cr'
   | 'configuration';
 
 export interface AutoOpenPoolStore {
@@ -701,7 +703,7 @@ export interface AutoOpenPoolStore {
     country: Country;
   };
   inclusion: AutoOpenStoreInclusion;
-  reason: 'missing_active_application' | 'live_brand_emergency' | 'live_store_emergency' | null;
+  reason: 'missing_active_application' | 'live_brand_emergency' | 'live_store_emergency' | 'active_cr_closure' | null;
   emergency?: {
     id: string;
     mode: string;

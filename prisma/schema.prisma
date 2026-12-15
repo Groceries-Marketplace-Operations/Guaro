@@ -901,6 +901,7 @@ model Brand {
   crAutoClosureEnabled Boolean @default(false) @map("cr_auto_closure_enabled")
   crAutoClosureThreshold Float @default(50) @map("cr_auto_closure_threshold")
   crAutoClosureMinOrders Int @default(3) @map("cr_auto_closure_min_orders")
+  crAutoClosureConsecutiveCancellations Int @default(0) @map("cr_auto_closure_consecutive_cancellations")
   crStoreDecisions StoreCrDecision[]
   crStoreClosures StoreCrClosure[]
   crAlertsEnabled Boolean @default(false) @map("cr_alerts_enabled")
@@ -1169,6 +1170,8 @@ model StoreCrDecision {
   minOrders Int @map("min_orders")
   reason String
   orderIds Json @map("order_ids")
+  consecutiveLimit Int @default(0) @map("consecutive_limit")
+  consecutiveCount Int? @map("consecutive_count")
   brand Brand @relation(fields: [brandId], references: [id], onDelete: Cascade)
   shop Shop @relation(fields: [shopId], references: [id], onDelete: Cascade)
   @@unique([shopId, windowEnd])
@@ -1192,6 +1195,9 @@ model StoreCrClosure {
   cancelled Int
   threshold Float
   minOrders Int @map("min_orders")
+  consecutiveLimit Int @default(0) @map("consecutive_limit")
+  consecutiveCount Int? @map("consecutive_count")
+  orderIds Json? @map("order_ids")
   status String @default("pending")
   attempts Int @default(0)
   error String? @db.Text

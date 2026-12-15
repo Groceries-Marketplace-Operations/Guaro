@@ -4,6 +4,7 @@ import { Cron } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { resolveCancellationDetail } from '../didi-order-webhooks/resolve-cancellation-detail';
+import { ListStoreCrHistoryDto } from './dto/list-store-cr-history.dto';
 import { UpdateCompletionRateDto } from './dto/update-completion-rate.dto';
 import { classifyOrder, evaluateRate, monitoringWindow } from './completion-rate.util';
 import { StoreCrService } from './store-cr.service';
@@ -13,6 +14,7 @@ const brandSelect = {
   id: true, brandName: true, country: true, applicationId: true,
   crAlertsEnabled: true, crBaselineCancelRate: true, crDeviationPoints: true, crMinOrders: true,
   crAutoClosureEnabled: true, crAutoClosureThreshold: true, crAutoClosureMinOrders: true,
+  crAutoClosureConsecutiveCancellations: true,
   application: { select: { appName: true, deletedAt: true, orderWebhookCreatedAt: true, orderWebhookDisabledAt: true, orderWebhookTokenHash: true } },
   _count: { select: { shops: { where: { deletedAt: null } } } },
 } satisfies Prisma.BrandSelect;
@@ -67,8 +69,8 @@ export class CompletionRateService {
     return this.prisma.completionRateRun.findMany({ where: { brandId }, orderBy: { windowEnd: 'desc' }, take: 100 });
   }
 
-  storeHistory(brandId: string) {
-    return this.storeCr!.history(brandId);
+  storeHistory(brandId: string, query: ListStoreCrHistoryDto = {}) {
+    return this.storeCr!.history(brandId, query);
   }
 
   // Generic cancellation events do not identify the responsible party. Resolve

@@ -14,6 +14,7 @@ export enum AutoOpenStoreInclusionFilter {
   all = 'all',
   included = 'included',
   emergency = 'emergency',
+  cr = 'cr',
   configuration = 'configuration',
 }
 

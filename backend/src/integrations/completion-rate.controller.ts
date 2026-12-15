@@ -1,9 +1,10 @@
-import { Body, Controller, ForbiddenException, Get, Param, ParseUUIDPipe, Patch, UseGuards } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, Param, ParseUUIDPipe, Patch, Query, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtUser } from '../auth/types/jwt-user.interface';
 import { PermissionAccessService } from '../access-control/permission-access.service';
+import { ListStoreCrHistoryDto } from './dto/list-store-cr-history.dto';
 import { CompletionRateService } from './completion-rate.service';
 import { UpdateCompletionRateDto } from './dto/update-completion-rate.dto';
 
@@ -30,8 +31,8 @@ export class CompletionRateController {
     return this.service.history(id);
   }
   @Get(':brandId/store-history')
-  async storeHistory(@Param('brandId', ParseUUIDPipe) id: string, @CurrentUser() user: JwtUser) {
+  async storeHistory(@Param('brandId', ParseUUIDPipe) id: string, @CurrentUser() user: JwtUser, @Query() query: ListStoreCrHistoryDto) {
     await this.access(user);
-    return this.service.storeHistory(id);
+    return this.service.storeHistory(id, query);
   }
 }
