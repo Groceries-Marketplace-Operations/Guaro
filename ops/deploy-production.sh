@@ -521,6 +521,10 @@ docker tag "$previous_frontend_image" "$frontend_rollback_tag"
 rollback_armed=true
 
 if [ "$promo_only" != "true" ]; then
+  # Compose must start the standby from the running images, even if disk
+  # cleanup dropped their latest tags. Never rebuild them on the live host.
+  docker tag "$previous_backend_image" guaro-backend:latest
+  docker tag "$previous_frontend_image" guaro-frontend:latest
   start_standby_routes
 fi
 

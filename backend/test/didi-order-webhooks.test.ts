@@ -283,6 +283,9 @@ function receiver(options: {
     mxnPerUsdRate: string;
   };
   automaticSecond?: boolean;
+  brandTypes?: Array<'KA' | 'CKA' | 'SME'>;
+  mixedShopType?: 'KA' | 'CKA' | 'SME';
+  missFirstEventRead?: boolean;
   orderForwarding?: {
     persist(input: {
       applicationId: string;
@@ -323,6 +326,7 @@ function receiver(options: {
   let transactions = 0;
   let ambiguousBarrierWaits = 0;
   let shopFindIndex = 0;
+  let missFirstEventRead = options.missFirstEventRead;
   const prisma = {
     application: {
       findFirst: async (input: unknown) => {
@@ -346,9 +350,21 @@ function receiver(options: {
         };
       },
     },
+    brand: {
+      findMany: async (input: unknown) => {
+        assert.deepEqual(input, {
+          where: { applicationId: APPLICATION_ID, deletedAt: null },
+          select: { kaType: true },
+        });
+        return (options.brandTypes ?? []).map(kaType => ({ kaType }));
+      },
+    },
     shop: {
       findMany: async (input: unknown) => {
         shopFindCalls.push(input);
+        if (options.mixedShopType && shopFindCalls.length === 1) {
+          return [{ brand: { kaType: options.mixedShopType } }];
+        }
         const responseIndex = shopFindIndex++;
         const records = options.shopRecordResponses?.[responseIndex];
         const ids = options.shopResponses?.[responseIndex] ?? options.shops ?? [SHOP_ID];
@@ -414,12 +430,18 @@ function receiver(options: {
           profitMxn: existing.profitMxn,
         };
       },
-      findUnique: async () => existing
-        ? {
-            ...existing,
-            shop: existing.didiShopId === null ? { shopId: REMOTE_SHOP_ID } : null,
-          }
-        : null,
+      findUnique: async () => {
+        if (missFirstEventRead) {
+          missFirstEventRead = false;
+          return null;
+        }
+        return existing
+          ? {
+              ...existing,
+              shop: existing.didiShopId === null ? { shopId: REMOTE_SHOP_ID } : null,
+            }
+          : null;
+      },
       updateMany: async (input: {
         where: {
           status: string;
@@ -639,6 +661,95 @@ test('receiver gets the shop token and confirms once with the exact order ID', a
   assert.equal(subject.requestUpdates.at(-1)?.localHttpStatus, 200);
   assert.equal(subject.transactions(), 1);
   assert.equal(subject.currentEvent()?.confirmationCalls, 1);
+});
+
+test('KA confirms once even for a payload-only shop and delayed redelivery', async () => {
+  const subject = receiver({ brandTypes: ['KA', 'KA'], shops: [], automaticSecond: true });
+  const originalFetch = globalThis.fetch;
+  let confirmations = 0;
+  globalThis.fetch = async input => {
+    const url = String(input);
+    if (url.includes('/refresh')) return Response.json({ errno: 0, data: { refresh_token: 'refresh' } });
+    if (url.includes('/get')) return Response.json({ errno: 0, data: { auth_token: 'auth' } });
+    assert.ok(url.endsWith('/v1/order/order/confirm'));
+    confirmations += 1;
+    return Response.json({ errno: 0, errmsg: 'ok' });
+  };
+  try {
+    const body = payload({ shopId: REMOTE_SHOP_ID });
+    const first = await subject.value.receive(TOKEN, body);
+    assert.equal(first.accepted, true);
+    const event = subject.currentEvent()!;
+    event.acceptedAt = new Date(Date.now() - 30_000);
+    for (const repeated of [body, payload()]) {
+      const result = await subject.value.receive(TOKEN, repeated);
+      assert.equal(result.deduplicated, true);
+      assert.equal(result.accepted, true);
+    }
+    assert.equal(subject.shopFindCalls.length, 1);
+    assert.equal(subject.currentEvent()?.acceptedCount, 1);
+    assert.equal(subject.currentEvent()?.confirmationCalls, 1);
+    assert.equal(confirmations, 1);
+    assert.equal(subject.transactions(), 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('KA never claims slot two when another delivery wins during shop resolution', async () => {
+  const subject = receiver({
+    brandTypes: ['KA'],
+    missFirstEventRead: true,
+    existing: {
+      id: 'ka-race',
+      status: 'accepted',
+      appShopId: APP_SHOP_ID,
+      didiShopId: REMOTE_SHOP_ID,
+      startedAt: new Date(Date.now() - 30_000),
+      acceptedAt: new Date(Date.now() - 20_000),
+    },
+  });
+  const result = await subject.value.receive(TOKEN, payload({ shopId: REMOTE_SHOP_ID }));
+  assert.equal(subject.eventCreates.length, 1);
+  assert.equal(result.accepted, true);
+  assert.equal(result.deduplicated, true);
+  assert.equal(subject.rawQueries.length, 0);
+});
+
+test('a mixed application only suppresses the second confirmation for the matching KA shop', async () => {
+  for (const shopType of ['KA', 'CKA', 'SME'] as const) {
+    const subject = receiver({
+      brandTypes: ['KA', 'CKA', 'SME'],
+      mixedShopType: shopType,
+      existing: {
+        id: 'mixed',
+        status: 'accepted',
+        appShopId: APP_SHOP_ID,
+        didiShopId: REMOTE_SHOP_ID,
+        startedAt: new Date(Date.now() - 30_000),
+        acceptedAt: new Date(Date.now() - 20_000),
+      },
+    });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => Response.json({
+      errno: 0, data: { refresh_token: 'refresh', auth_token: 'auth' },
+    });
+    try {
+      const result = await subject.value.receive(TOKEN, payload({ shopId: REMOTE_SHOP_ID }));
+      assert.equal(result.deduplicated, shopType === 'KA');
+      assert.equal(subject.currentEvent()?.acceptedCount, shopType === 'KA' ? 1 : 2);
+      assert.deepEqual(subject.shopFindCalls[0], {
+        where: {
+          deletedAt: null, brand: { applicationId: APPLICATION_ID, deletedAt: null },
+          shopId: REMOTE_SHOP_ID,
+        },
+        select: { brand: { select: { kaType: true } } },
+        take: 2,
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
 });
 
 test('one delivery automatically performs the second confirmation after the delay', async () => {
@@ -1363,8 +1474,8 @@ test('a 5xx confirmation outcome is ambiguous and never tries another shop candi
   assert.equal(subject.currentEvent()?.confirmationCalls, 1);
 });
 
-test('an immediate redelivery waits out an ambiguous result and then uses only slot two', async () => {
-  const subject = receiver();
+test('KA can recover after an ambiguous result when no confirmation succeeded', async () => {
+  const subject = receiver({ brandTypes: ['KA'], automaticSecond: true });
   const originalFetch = globalThis.fetch;
   let confirmations = 0;
   globalThis.fetch = (async (input: string | URL | Request) => {

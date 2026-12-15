@@ -395,10 +395,12 @@ export class DidiOrderWebhooksService {
           type: payload.type,
         },
       });
+      const singleConfirmation = await this.isKaOrder(application.id, payload);
       const duplicate = await this.findResolvedDuplicate(
         application.id,
         payload,
         acceptanceDeadlineAt,
+        singleConfirmation,
       );
       if (duplicate) {
         eventId = duplicate.id;
@@ -488,6 +490,7 @@ export class DidiOrderWebhooksService {
         candidate.shopResolutionSource,
         resolvedPayload,
         financials,
+        singleConfirmation,
       );
       eventId = event.id;
       await this.prisma.didiOrderWebhookRequest.update({
@@ -731,21 +734,23 @@ export class DidiOrderWebhooksService {
         acceptedRequest,
       );
 
-      await this.tryAutomaticSecondConfirmation({
-        event: {
-          ...event,
-          acceptedCount: event.acceptedCount + 1,
-          confirmationCalls: Math.max(event.confirmationCalls, event.acceptedCount) + 1,
-        },
-        candidate,
-        authToken: authenticated.authToken,
-        orderId: payload.orderId,
-        sourceTimestamp: payload.sourceTimestamp,
-        requestId: requestLog.id,
-        requestStartedAt,
-        acceptedRequest,
-        acceptanceDeadlineAt,
-      });
+      if (!singleConfirmation) {
+        await this.tryAutomaticSecondConfirmation({
+          event: {
+            ...event,
+            acceptedCount: event.acceptedCount + 1,
+            confirmationCalls: Math.max(event.confirmationCalls, event.acceptedCount) + 1,
+          },
+          candidate,
+          authToken: authenticated.authToken,
+          orderId: payload.orderId,
+          sourceTimestamp: payload.sourceTimestamp,
+          requestId: requestLog.id,
+          requestStartedAt,
+          acceptedRequest,
+          acceptanceDeadlineAt,
+        });
+      }
       return {
         accepted: true,
         deduplicated: false,
@@ -985,10 +990,33 @@ export class DidiOrderWebhooksService {
     }
   }
 
+  private async isKaOrder(applicationId: string, payload: DidiOrderWebhookPayload) {
+    const brands = await this.prisma.brand.findMany({
+      where: { applicationId, deletedAt: null },
+      select: { kaType: true },
+    });
+    if (!brands.some(brand => brand.kaType === 'KA')) return false;
+    // An all-KA application also covers shops not yet in the local catalog.
+    if (brands.every(brand => brand.kaType === 'KA')) return true;
+
+    // On shared applications, never extend KA policy to an unrelated shop.
+    const matches = await this.prisma.shop.findMany({
+      where: {
+        deletedAt: null,
+        brand: { applicationId, deletedAt: null },
+        ...(payload.shopId ? { shopId: payload.shopId } : { appShopId: payload.appShopId }),
+      },
+      select: { brand: { select: { kaType: true } } },
+      take: 2,
+    });
+    return matches.length === 1 && matches[0].brand.kaType === 'KA';
+  }
+
   private async findResolvedDuplicate(
     applicationId: string,
     payload: DidiOrderWebhookPayload,
     acceptanceDeadlineAt: number,
+    singleConfirmation: boolean,
   ) {
     const existing = await this.prisma.didiOrderWebhookEvent.findUnique({
       where: {
@@ -1027,6 +1055,24 @@ export class DidiOrderWebhooksService {
     }
     // A reception while auto-accept was OFF must not suppress a later ON delivery.
     if (existing.status === 'acceptance_skipped') return null;
+    const duplicate = {
+      id: existing.id,
+      status: existing.status,
+      appShopId: existing.appShopId,
+      didiShopId: existingDidiShopId,
+      remoteShopValidated: existing.remoteShopValidated,
+      // During the zero-downtime migration window the previous writer can
+      // persist remote_shop_validated=true while relying on the new column's
+      // `local` default. Treat that legacy combination as remote evidence.
+      shopResolutionSource: normalizeLegacyResolutionSource(
+        existing.shopResolutionSource,
+        existing.remoteShopValidated,
+      ),
+      acceptedCount: existing.acceptedCount,
+      confirmationCalls: existing.confirmationCalls,
+    };
+    // A successful KA confirmation is final, including delayed redeliveries.
+    if (singleConfirmation && existing.acceptedCount > 0) return duplicate;
     const effectiveConfirmationCalls = Math.max(
       existing.confirmationCalls,
       existing.acceptedCount,
@@ -1068,22 +1114,7 @@ export class DidiOrderWebhooksService {
     ) {
       return null;
     }
-    return {
-      id: existing.id,
-      status: existing.status,
-      appShopId: existing.appShopId,
-      didiShopId: existingDidiShopId,
-      remoteShopValidated: existing.remoteShopValidated,
-      // During the zero-downtime migration window the previous writer can
-      // persist remote_shop_validated=true while relying on the new column's
-      // `local` default. Treat that legacy combination as remote evidence.
-      shopResolutionSource: normalizeLegacyResolutionSource(
-        existing.shopResolutionSource,
-        existing.remoteShopValidated,
-      ),
-      acceptedCount: existing.acceptedCount,
-      confirmationCalls: existing.confirmationCalls,
-    };
+    return duplicate;
   }
 
   private async waitForAmbiguousRetryBarrier(
@@ -1499,6 +1530,7 @@ export class DidiOrderWebhooksService {
     shopResolutionSource: DidiOrderWebhookShopResolutionSource,
     payload: DidiOrderWebhookPayload & { appShopId: string },
     financials: DidiOrderFinancialSnapshot,
+    singleConfirmation: boolean,
   ): Promise<ClaimedEvent> {
     try {
       const created = await this.prisma.didiOrderWebhookEvent.create({
@@ -1572,8 +1604,10 @@ export class DidiOrderWebhooksService {
     if (existing.appShopId !== payload.appShopId && !payload.shopId) {
       throw new BadRequestException('order_id was previously received for another app_shop_id');
     }
+    // Another delivery can succeed between the duplicate read and this claim.
+    const acceptanceLimit = singleConfirmation ? 1 : 2;
     if (
-      existing.acceptedCount >= 2
+      existing.acceptedCount >= acceptanceLimit
       || Math.max(existing.confirmationCalls, existing.acceptedCount) >= 2
     ) return { ...existing, claimed: false };
 
@@ -1608,7 +1642,7 @@ export class DidiOrderWebhooksService {
         : {
             id: existing.id,
             status: 'processing' as const,
-            acceptedCount: { lt: 2 },
+            acceptedCount: { lt: acceptanceLimit },
             confirmationCalls: { lt: 2 },
             startedAt: { lt: staleBefore },
           };
