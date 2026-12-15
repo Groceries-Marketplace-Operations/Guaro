@@ -38,12 +38,17 @@ cleanup_artifacts() {
   rmdir -- "$staging_dir" 2>/dev/null || true
 }
 
+# Check the exact upstream from the proxy. Compose exec can reach a
+# different container while the previous version is still serving traffic.
 wait_for_backend() {
-  attempts="${1:-24}"
+  local attempts="${1:-24}" attempt consecutive=0
   for attempt in $(seq 1 "$attempts"); do
-    if docker compose -f docker-compose.prod.yml --env-file .env.prod exec -T backend \
-      node -e "fetch('http://127.0.0.1:3000/auth/me', { signal: AbortSignal.timeout(5000) }).then(r => process.exit(r.status === 401 ? 0 : 1)).catch(() => process.exit(1))"; then
-      return 0
+    if docker exec grocerytools-caddy-1 wget -T 5 -S -O /dev/null \
+        http://guaro-backend-1:3000/auth/me 2>&1 | grep -Eq '^[[:space:]]+HTTP/[^ ]+ 401 '; then
+      consecutive=$((consecutive + 1))
+      if [ "$consecutive" -ge 2 ]; then return 0; fi
+    else
+      consecutive=0
     fi
     sleep 5
   done
@@ -51,13 +56,37 @@ wait_for_backend() {
 }
 
 wait_for_frontend() {
-  attempts="${1:-24}"
+  local attempts="${1:-24}" attempt
   for attempt in $(seq 1 "$attempts"); do
-    if docker compose -f docker-compose.prod.yml --env-file .env.prod exec -T frontend \
-      sh -ec 'pidof nginx >/dev/null; body="$(wget -q -T 5 -O - http://127.0.0.1/)"; test -n "$body"'; then
+    if docker exec grocerytools-caddy-1 wget -q -T 5 -O /dev/null http://guaro-frontend-1/; then
       return 0
     fi
     sleep 5
+  done
+  return 1
+}
+
+check_public_routes() {
+  local workspace='https://workspace.didi-shop.com' prefix status entry asset
+  local -a edge=(--silent --show-error --resolve workspace.didi-shop.com:443:127.0.0.1 --max-time 10)
+  for prefix in tequila guaro; do
+    status="$(curl "${edge[@]}" --output /dev/null --write-out '%{http_code}' "$workspace/$prefix/api/auth/me")" || return 1
+    if [ "$status" != 401 ]; then
+      echo "Unexpected HTTP $status on /$prefix/api/auth/me" >&2
+      return 1
+    fi
+  done
+  entry=$(curl "${edge[@]}" --fail "$workspace/tequila/") || return 1
+  asset=$(printf '%s' "$entry" | grep -oE 'src="/tequila/assets/[A-Za-z0-9_.-]+\.js"' | head -1 | cut -d'"' -f2)
+  test -n "$asset" || return 1
+  curl "${edge[@]}" --fail --head "$workspace$asset" > /dev/null
+}
+
+wait_for_public_routes() {
+  local attempt
+  for attempt in 1 2 3 4 5; do
+    if check_public_routes; then return 0; fi
+    sleep 2
   done
   return 1
 }
@@ -171,6 +200,7 @@ STANDBY_NODE
   docker exec grocerytools-caddy-1 caddy reload --config /etc/caddy/Caddyfile
   caddy_on_standby=true
   primary_drain_started_at="$(date +%s)"
+  wait_for_public_routes
   echo 'Guaro traffic is on healthy standby containers during the service switch'
 }
 
@@ -404,7 +434,38 @@ if [ "${disk_used_percent:-0}" -ge 80 ]; then
   docker builder prune -af
   docker image prune -af
 fi
+# A rollback restores the app, but Prisma leaves completed migrations in place.
+# Reuse a recent backup only for added migrations verified against the live DB.
+migrations_already_applied() {
+  local path name checksum result dump found=false
+  git diff --quiet HEAD "$deploy_sha" -- prisma/deploy || return 1
+  git diff --quiet --no-renames --diff-filter=a HEAD "$deploy_sha" -- prisma/migrations || return 1
+  while IFS= read -r path; do
+    if [ "$path" = prisma/schema.prisma ]; then continue; fi
+    [[ "$path" =~ ^prisma/migrations/([a-zA-Z0-9_]+)/migration\.sql$ ]] || return 1
+    name="${BASH_REMATCH[1]}"
+    checksum="$(git show "$deploy_sha:$path" | sha256sum | cut -d' ' -f1)" || return 1
+    result="$(docker compose -f docker-compose.prod.yml --env-file .env.prod exec -T guaro-db \
+      sh -c 'psql -X -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<SQL
+SELECT checksum FROM _prisma_migrations
+WHERE migration_name = '$name' AND finished_at IS NOT NULL AND rolled_back_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM _prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL);
+SQL
+)" || return 1
+    test "$result" = "$checksum" || return 1
+    found=true
+  done <<< "$schema_changes"
+  [ "$found" = true ] || return 1
+  dump="$(find backups -maxdepth 1 -type f -name 'pre-deploy-*.dump' -mmin -1440 -size +0c -print | sort -r | head -1)"
+  test -n "$dump" || return 1
+  docker compose -f docker-compose.prod.yml --env-file .env.prod exec -T guaro-db pg_restore -l < "$dump" >/dev/null
+}
+
 schema_changes="$(git diff --name-only HEAD "$deploy_sha" -- prisma/schema.prisma prisma/migrations prisma/deploy)"
+if [ -n "$schema_changes" ] && migrations_already_applied; then
+  echo "Applied migration checksums and recent backup verified; no pending schema change"
+  schema_changes=""
+fi
 if [ -n "$schema_changes" ]; then
   umask 077
   mkdir -p backups
@@ -431,7 +492,7 @@ if [ -n "$schema_changes" ]; then
 else
   echo "No Prisma schema or migration changes; retaining the existing backup"
 fi
-
+wait_for_public_routes
 previous_checkout="$(git rev-parse HEAD)"
 git cat-file -e "${previous_checkout}^{commit}"
 release_changes="$(git diff --name-only "$previous_checkout" "$deploy_sha")"
