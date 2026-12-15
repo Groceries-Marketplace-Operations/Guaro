@@ -11,12 +11,13 @@ import type {
 
 const PAGE_SIZE = 25;
 
-type InclusionFilter = '' | 'included' | 'emergency' | 'configuration';
+type InclusionFilter = '' | AutoOpenStoreInclusion;
 
 const EMPTY_SUMMARY: AutoOpenStoreSummary = {
   totalStores: 0,
   includedStores: 0,
   emergencyProtectedStores: 0,
+  crProtectedStores: 0,
   configurationBlockedStores: 0,
 };
 
@@ -31,6 +32,8 @@ function inclusionLabel(
       return store.emergency?.scope === 'brand'
         ? t('pages.integrations.poolStores.protectedBrand')
         : t('pages.integrations.poolStores.protectedStore');
+    case 'cr':
+      return t('pages.integrations.poolStores.crProtected');
     case 'configuration':
       return t('pages.integrations.poolStores.missingApplication');
   }
@@ -42,6 +45,7 @@ function inclusionClass(inclusion: AutoOpenStoreInclusion) {
 }
 
 function reasonLabel(store: AutoOpenPoolStore, t: ReturnType<typeof useT>) {
+  if (store.reason === 'active_cr_closure') return t('pages.integrations.poolStores.reasonCr');
   if (store.reason === 'missing_active_application') {
     return t('pages.integrations.poolStores.reasonMissingApplication');
   }
@@ -107,6 +111,7 @@ export default function AutoOpenPoolStoresExplorer({ pool }: Props) {
       ...(inclusion ? { inclusion } : {}),
     }).then(response => response.data),
     enabled: expanded,
+    refetchInterval: 60_000,
     placeholderData: previous => previous,
   });
 
@@ -163,6 +168,7 @@ export default function AutoOpenPoolStoresExplorer({ pool }: Props) {
                     <th scope="col">{t('pages.integrations.poolStores.total')}</th>
                     <th scope="col">{t('pages.integrations.poolStores.includedPlural')}</th>
                     <th scope="col">{t('pages.integrations.poolStores.protectedPlural')}</th>
+                    <th scope="col">{t('pages.integrations.poolStores.crProtected')}</th>
                     <th scope="col">{t('pages.integrations.poolStores.configuration')}</th>
                   </tr>
                 </thead>
@@ -180,6 +186,7 @@ export default function AutoOpenPoolStoresExplorer({ pool }: Props) {
                         <td>{number.format(summary.totalStores)}</td>
                         <td>{number.format(summary.includedStores)}</td>
                         <td>{number.format(summary.emergencyProtectedStores)}</td>
+                        <td>{number.format(summary.crProtectedStores ?? 0)}</td>
                         <td>{number.format(summary.configurationBlockedStores)}</td>
                       </tr>
                     );
@@ -226,6 +233,7 @@ export default function AutoOpenPoolStoresExplorer({ pool }: Props) {
                 <option value="">{t('pages.integrations.poolStores.allInclusions')}</option>
                 <option value="included">{t('pages.integrations.poolStores.includedPlural')}</option>
                 <option value="emergency">{t('pages.integrations.poolStores.protectedPlural')}</option>
+                <option value="cr">{t('pages.integrations.poolStores.crProtected')}</option>
                 <option value="configuration">{t('pages.integrations.poolStores.configurationIssues')}</option>
               </select>
             </label>

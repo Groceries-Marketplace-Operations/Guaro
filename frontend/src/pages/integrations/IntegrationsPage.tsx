@@ -232,6 +232,7 @@ export default function IntegrationsPage() {
 
   const { data: pools = [], isLoading } = useQuery<AutoOpenPool[]>({
     queryKey: ['auto-open-pools'],
+    refetchInterval: 60_000,
     queryFn: () => integrationsApi.listPools().then(r => r.data as AutoOpenPool[]),
   });
 
@@ -270,6 +271,7 @@ export default function IntegrationsPage() {
     summary.brands += pool.brands.length;
     summary.totalStores += pool.storeSummary?.totalStores ?? 0;
     summary.includedStores += pool.storeSummary?.includedStores ?? 0;
+    summary.crProtectedStores += pool.storeSummary?.crProtectedStores ?? 0;
     summary.emergencyProtectedStores += pool.storeSummary?.emergencyProtectedStores ?? 0;
     summary.configurationBlockedStores += pool.storeSummary?.configurationBlockedStores ?? 0;
     return summary;
@@ -278,6 +280,7 @@ export default function IntegrationsPage() {
     totalStores: 0,
     includedStores: 0,
     emergencyProtectedStores: 0,
+    crProtectedStores: 0,
     configurationBlockedStores: 0,
   }), [pools]);
 
@@ -510,6 +513,7 @@ export default function IntegrationsPage() {
             <div><span>{t('pages.integrations.poolStores.totalStores')}</span><strong>{number.format(poolOverview.totalStores)}</strong></div>
             <div><span>{t('pages.integrations.poolStores.includedPlural')}</span><strong>{number.format(poolOverview.includedStores)}</strong></div>
             <div className="protected"><span>{t('pages.integrations.poolStores.protectedPlural')}</span><strong>{number.format(poolOverview.emergencyProtectedStores)}</strong></div>
+            <div className="protected"><span>{t('pages.integrations.poolStores.crProtected')}</span><strong>{number.format(poolOverview.crProtectedStores)}</strong></div>
             <div className="configuration"><span>{t('pages.integrations.poolStores.configurationIssues')}</span><strong>{number.format(poolOverview.configurationBlockedStores)}</strong></div>
           </div>
         )}
@@ -520,6 +524,7 @@ export default function IntegrationsPage() {
               totalStores: 0,
               includedStores: 0,
               emergencyProtectedStores: 0,
+              crProtectedStores: 0,
               configurationBlockedStores: 0,
             };
             const historyRegionId = `auto-open-history-${pool.id}`;
@@ -595,6 +600,7 @@ export default function IntegrationsPage() {
                 <div className="auto-open-pool-metric"><span>{t('pages.integrations.poolStores.totalStores')}</span><strong>{number.format(storeSummary.totalStores)}</strong></div>
                 <div className="auto-open-pool-metric"><span>{t('pages.integrations.poolStores.includedPlural')}</span><strong>{number.format(storeSummary.includedStores)}</strong></div>
                 <div className="auto-open-pool-metric protected"><span>{t('pages.integrations.poolStores.protectedPlural')}</span><strong>{number.format(storeSummary.emergencyProtectedStores)}</strong></div>
+                <div className="auto-open-pool-metric protected"><span>{t('pages.integrations.poolStores.crProtected')}</span><strong>{number.format(storeSummary.crProtectedStores ?? 0)}</strong></div>
                 <div className="auto-open-pool-metric configuration"><span>{t('pages.integrations.poolStores.configurationIssues')}</span><strong>{number.format(storeSummary.configurationBlockedStores)}</strong></div>
               </div>
 

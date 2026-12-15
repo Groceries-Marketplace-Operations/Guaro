@@ -73,7 +73,7 @@
 
 .auto-open-overview {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 8px;
   margin-bottom: 12px;
 }
@@ -89,6 +89,7 @@
 .auto-open-overview span,
 .auto-open-pool-metric span {
   display: block;
+  overflow-wrap: anywhere;
   color: var(--text-muted);
   font-size: .66rem;
   font-weight: 700;
@@ -215,7 +216,7 @@ button.auto-open-pool-pill {
 
 .auto-open-pool-metrics {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 1px;
   border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
@@ -223,6 +224,9 @@ button.auto-open-pool-pill {
 }
 
 .auto-open-pool-metric {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
   min-width: 0;
   padding: 10px 18px;
   background: var(--surface-2);
@@ -476,6 +480,7 @@ button.auto-open-pool-pill {
   color: var(--green-text);
 }
 
+.auto-open-inclusion.cr,
 .auto-open-inclusion.emergency {
   background: var(--amber-bg);
   color: var(--amber-text);

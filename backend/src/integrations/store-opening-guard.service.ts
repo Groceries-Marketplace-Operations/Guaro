@@ -1,7 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { crClosureConflict, STORE_CR_BLOCKING_STATUSES } from './store-cr.util';
+import { activeCrClosureWhere, crClosureConflict } from './store-cr.util';
 import {
   storeEmergencyConflict,
   storeEmergencyLiveWhere,
@@ -37,7 +37,7 @@ export class StoreOpeningGuardService {
 
   async crProtectedShops(shopIds: string[]) {
     const rows = await this.prisma.storeCrClosure.findMany({ where: {
-      shopId: { in: shopIds }, status: { in: STORE_CR_BLOCKING_STATUSES }, blockedUntil: { gt: new Date() },
+      shopId: { in: shopIds }, ...activeCrClosureWhere(new Date()),
     }, select: { shopId: true } });
     return new Set(rows.map(row => row.shopId));
   }
@@ -130,7 +130,7 @@ export class StoreOpeningGuardService {
       }
       if (options.operation === 'auto_open') {
         const closure = await tx.storeCrClosure.findFirst({ where: { shopId: shop.id,
-          status: { in: STORE_CR_BLOCKING_STATUSES }, blockedUntil: { gt: new Date() } }, select: { blockedUntil: true } });
+          ...activeCrClosureWhere(new Date()) }, select: { blockedUntil: true } });
         if (closure) throw crClosureConflict(closure.blockedUntil);
       }
       if (options.validate) await options.validate(tx);

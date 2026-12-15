@@ -38,7 +38,7 @@ function harness(initialStatus = 'pending') {
     operationalStart: new Date('2026-10-29T10:00:00Z'), blockedUntil: new Date('2026-10-30T10:00:00Z'), evaluatedAt: NOW,
     completionRate: 0, threshold: 50, minOrders: 3, completed: 0, cancelled: 3, attempts: 0, status: initialStatus,
     notificationStatus: 'waiting', notificationAttempts: 0, updatedAt: NOW, createdAt: NOW, closedAt: null };
-  const brand: any = { id: 'brand', brandName: 'Brand', country: 'MX', applicationId: 'app', crAutoClosureEnabled: true, crAutoClosureThreshold: 50, crAutoClosureMinOrders: 3 };
+  const brand: any = { crAutoClosureConsecutiveCancellations: 0, id: 'brand', brandName: 'Brand', country: 'MX', applicationId: 'app', crAutoClosureEnabled: true, crAutoClosureThreshold: 50, crAutoClosureMinOrders: 3 };
   const shop: any = { id: 'shop', appShopId: 's1', shopId: '123', brandId: 'brand', name: 'Shop', brand };
   const app = { id: 'app', appId: '123', appSecret: encrypt('secret', KEY) };
   let orders: any[] = [0, 1, 2].map(i => ({ orderId: String(i), appShopId: 's1', status: 921, createdTime: new Date('2026-10-29T15:00:00Z'), terminalTime: new Date('2026-10-29T17:00:00Z') }));
@@ -123,6 +123,58 @@ test('excluded cancellations cannot trigger a closure or satisfy its minimum vol
   assert.equal(storeCrDecision(eligible.completed, eligible.cancelled, eligible.unknown, 50, 3).reason, 'closure_requested');
 });
 
+function streakOrders() {
+  // Reverse provider arrival order. IDs are intentionally outside JS safe integer range.
+  return Array.from({ length: 15 }, (_, i) => ({
+    orderId: String(9223372036854775807n - BigInt(i)), appShopId: 's1',
+    createdTime: null, terminalTime: new Date(NOW.getTime() - (15 - i) * 60_000),
+    status: i < 11 ? 600 : [902, 921, 922, 981][i - 11],
+  })).reverse();
+}
+
+test('only the latest consecutive valid cancellations can override healthy CR, subject to volume and classification', () => {
+  const orders = streakOrders();
+  const stats = summarizeStoreOrders(orders);
+  assert.equal(stats.consecutiveCount, 4);
+  assert.deepEqual(stats.orderIds.cancelled, orders.slice(0, 4).map(o => o.orderId));
+  assert.equal(storeCrDecision(11, 4, 0, 60, 3, 4, 3).reason, 'closure_requested');
+  assert.equal(storeCrDecision(11, 4, 0, 60, 3, 4, 0).reason, 'healthy');
+  assert.equal(storeCrDecision(11, 4, 0, 60, 3, 4, 5).reason, 'healthy');
+  assert.equal(storeCrDecision(11, 4, 0, 60, 16, 4, 3).reason, 'insufficient_orders');
+  assert.equal(storeCrDecision(11, 4, 1, 60, 3, 4, 3).reason, 'incomplete');
+  for (const status of [600, 901, 170]) {
+    orders[2].status = status;
+    assert.equal(summarizeStoreOrders(orders).consecutiveCount, 2);
+  }
+});
+
+test('closure revalidates the streak and snapshots the exact order IDs and rules at the time of the write', async () => {
+  const restore = clock(), originalFetch = global.fetch;
+  try {
+    for (const recovered of [false, true]) {
+      const h = harness();
+      h.brand.crAutoClosureConsecutiveCancellations = 3;
+      h.brand.crAutoClosureThreshold = 60;
+      const orders = streakOrders();
+      if (recovered) orders[0].status = 600;
+      h.setOrders(orders);
+      global.fetch = fakeDidi(h);
+      await h.service.close('closure');
+      assert.equal(h.writes.length, recovered ? 0 : 1);
+      assert.equal(h.row.status, recovered ? 'suppressed' : 'closed');
+      if (!recovered) {
+        assert.equal(h.row.consecutiveCount, 4);
+        assert.equal(h.row.consecutiveLimit, 3);
+        assert.equal(h.row.completionRate.toFixed(2), '73.33');
+        assert.deepEqual(h.row.orderIds.cancelled, orders.slice(0, 4).map(o => o.orderId));
+        assert.deepEqual(h.row.orderIds.completed, orders.slice(4).map(o => o.orderId));
+        await h.service.notify();
+        assert.match(h.writes[1].body.text, /Cancelaciones consecutivas/);
+      }
+    }
+  } finally { global.fetch = originalFetch; restore(); }
+});
+
 test('closure notification uses its own group and does not fall back to the alert group', () => {
   assert.equal(new StoreCrService({} as any, config).destination(), 'https://dchat.example.test/closures');
   assert.equal(new StoreCrService({} as any, new ConfigService({ DCHAT_URL: 'https://dchat.example.test/', DCHAT_GROUP_ID: 'alerts' })).destination(), null);
@@ -132,7 +184,8 @@ test('closure notification uses its own group and does not fall back to the aler
 test('closure inputs reject null, out-of-range thresholds and invalid minimum counts', async () => {
   const base = { crAlertsEnabled: false, crBaselineCancelRate: 10, crDeviationPoints: 15, crMinOrders: 10 };
   for (const extra of [{ crAutoClosureEnabled: null }, { crAutoClosureThreshold: null }, { crAutoClosureThreshold: -1 },
-    { crAutoClosureThreshold: 101 }, { crAutoClosureMinOrders: 0 }, { crAutoClosureMinOrders: 1.5 }]) {
+    { crAutoClosureThreshold: 101 }, { crAutoClosureMinOrders: 0 }, { crAutoClosureMinOrders: 1.5 },
+    { crAutoClosureConsecutiveCancellations: -1 }, { crAutoClosureConsecutiveCancellations: 1.5 }, { crAutoClosureConsecutiveCancellations: null }]) {
     assert.ok((await validate(Object.assign(new UpdateCompletionRateDto(), base, extra))).length);
   }
   assert.equal((await validate(Object.assign(new UpdateCompletionRateDto(), base, { crAutoClosureEnabled: true, crAutoClosureThreshold: 0, crAutoClosureMinOrders: 1 }))).length, 0);
@@ -195,6 +248,7 @@ test('ambiguous provider timeout remains protected and a later explicit rejectio
   try {
     await h.service.close('closure');
     assert.equal(h.row.status, 'unknown');
+    assert.deepEqual(h.row.orderIds.cancelled, ['2', '1', '0']);
     global.fetch = fakeDidi(h, 'reject');
     await h.service.close('closure');
     assert.equal(h.row.status, 'unknown');
@@ -232,7 +286,7 @@ test('configuration disabled, CR recovered, unresolved orders or a changed opera
 test('Auto Open permit blocks pending, confirmed and uncertain closures until the operational day ends', async () => {
   const restore = clock();
   let calls = 0;
-  const closure: any = { shopId: 'shop', status: 'closed', blockedUntil: new Date('2026-10-30T10:00:00Z') };
+  const closure: any = { shopId: 'shop', status: 'closed', operationalStart: new Date('2026-10-29T10:00:00Z'), blockedUntil: new Date('2026-10-30T10:00:00Z') };
   const tx: any = { $executeRaw: async () => 1, shop: { findUnique: async () => ({ id: 'shop', shopId: '123', brandId: 'brand' }) },
     storeEmergency: { findFirst: async () => null }, storeCrClosure: { findFirst: async ({ where }: any) => matches(closure, where) ? closure : null } };
   const guard = new StoreOpeningGuardService({ $transaction: (fn: any) => fn(tx) } as any);
@@ -278,10 +332,27 @@ test('closure configuration can be enabled with brand alerts off, but requires t
   assert.equal(brand.crAlertsEnabled, false);
 });
 
+test('store history searches across pages within the brand and returns the stored IDs', async () => {
+  const h = harness();
+  const orderIds = { completed: [], cancelled: ['9223372036854775807'], unknown: [] };
+  h.prisma.storeCrClosure.findMany = async (query: any) => {
+    assert.equal(query.where.brandId, 'brand');
+    assert.equal(query.where.OR[1].appShopId.contains, 'REF');
+    assert.equal(query.skip, 100);
+    assert.equal(query.take, 101);
+    return Array.from({ length: 101 }, () => ({ ...h.row, orderIds }));
+  };
+  const history = await h.service.history('brand', { page: 2, view: 'closures', search: ' REF ' });
+  assert.equal(history.hasMore, true);
+  assert.equal(history.decisions.length, 0);
+  assert.equal(history.closures.length, 100);
+  assert.deepEqual(history.closures[0].orderIds, orderIds);
+});
+
 test('evaluation is per store over the operational day, isolated to the application and deduplicated for the day', async () => {
   const restore = clock();
   const shops = [{ id: 'good', shopId: '1', appShopId: 's1', name: 'Good' }, { id: 'bad', shopId: '2', appShopId: 's2', name: 'Bad' }];
-  const brand = { id: 'brand', brandName: 'Brand', country: 'MX', applicationId: 'app', crAutoClosureThreshold: 50, crAutoClosureMinOrders: 3, shops };
+  const brand = { id: 'brand', brandName: 'Brand', country: 'MX', applicationId: 'app', crAutoClosureThreshold: 50, crAutoClosureMinOrders: 3, crAutoClosureConsecutiveCancellations: 3, shops };
   const decisions: any[] = [], closures: any[] = [];
   let query: any;
   const prisma: any = {
@@ -289,7 +360,10 @@ test('evaluation is per store over the operational day, isolated to the applicat
     brand: { findMany: async () => [brand], findFirst: async () => brand },
     completionRateOrder: { findMany: async (args: any) => {
       query = args;
-      return Array.from({ length: 6 }, (_, i) => ({ orderId: String(i), appShopId: i < 3 ? 's1' : 's2', status: i < 3 ? 600 : 921 }));
+      return [
+        ...Array.from({ length: 3 }, (_, i) => ({ orderId: String(i), appShopId: 's1', status: 600 })),
+        ...streakOrders().map(order => ({ ...order, appShopId: 's2' })),
+      ];
     } },
     storeCrDecision: { findMany: async ({ where }: any) => decisions.filter(d => +d.windowEnd === +where.windowEnd), create: async ({ data }: any) => decisions.push(data) },
     storeCrClosure: { findUnique: async ({ where }: any) => closures.find(c => c.shopId === where.shopId_operationalStart.shopId) ?? null, create: async ({ data }: any) => closures.push(data) },
@@ -303,6 +377,10 @@ test('evaluation is per store over the operational day, isolated to the applicat
     assert.equal(decisions.length, 4);
     assert.equal(closures.length, 1);
     assert.equal(closures[0].shopId, 'bad');
+    assert.equal(closures[0].completionRate.toFixed(2), '73.33');
+    assert.equal(closures[0].consecutiveCount, 4);
+    assert.equal(closures[0].consecutiveLimit, 3);
+    assert.deepEqual(closures[0].orderIds, decisions[1].orderIds);
     assert.equal(decisions[0].reason, 'healthy');
     assert.equal(decisions[3].reason, 'already_requested_today');
     assert.equal(query.where.applicationId, 'app');
