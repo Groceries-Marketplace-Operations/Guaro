@@ -106,9 +106,6 @@ export class DidiOrderForwardingProcessor extends WorkerHost {
       if (delivery.targetRevision !== delivery.target.revision) {
         throw new ForwardingAttemptError('Forwarding target configuration changed', false);
       }
-      if (delivery.eventType !== 'orderNew') {
-        throw new ForwardingAttemptError('Only orderNew events can be forwarded', false);
-      }
       if (!delivery.payloadEncrypted) {
         throw new ForwardingAttemptError('Forwarding payload is unavailable', false);
       }
@@ -147,7 +144,9 @@ export class DidiOrderForwardingProcessor extends WorkerHost {
         throw new ForwardingAttemptError(message, retryable);
       }
 
-      const status = await this.send(parsedUrl, resolved, rawBody, delivery.id, settings.timeoutSeconds * 1000);
+      const status = await this.send(
+        parsedUrl, resolved, rawBody, delivery.id, settings.timeoutSeconds * 1000, delivery.eventType,
+      );
       if (status >= 200 && status < 300) {
         await this.prisma.didiOrderWebhookForwardDelivery.update({
           where: { id: delivery.id },
@@ -207,6 +206,7 @@ export class DidiOrderForwardingProcessor extends WorkerHost {
     rawBody: Buffer,
     deliveryId: string,
     timeoutMs: number,
+    eventType: string,
   ) {
     return new Promise<number>((resolve, reject) => {
       const client = url.protocol === 'https:' ? https : http;
@@ -233,7 +233,8 @@ export class DidiOrderForwardingProcessor extends WorkerHost {
           'Content-Type': 'application/json',
           'Content-Length': rawBody.byteLength,
           'X-Guaro-Delivery-Id': deliveryId,
-          'X-Guaro-Event': 'orderNew',
+          // The body stays byte-for-byte original, even for unsupported event types.
+          'X-Guaro-Event': /^[A-Za-z0-9_.:-]{1,128}$/.test(eventType) ? eventType : 'unknown',
         },
       }, response => {
         const status = response.statusCode ?? 0;

@@ -245,16 +245,44 @@ test('D-Chat deliveries are claimed before sending and failures remain retryable
   } finally { global.fetch = originalFetch; }
 });
 
-test('existing authenticated endpoint routes lifecycle events without order confirmation or forwarding', async () => {
-  let captured: any;
+test('status changes and cancellations are copied intact and still feed CR without confirmation', async () => {
+  const captured: any[] = [];
+  const copies: any[] = [];
+  const published: string[] = [];
   const prisma: any = { application: { findFirst: async () => ({ id: 'app', appId }) }, didiOrderWebhookRequest: {
     create: async () => ({ id: 'request' }), update: async () => ({}),
   } };
-  const service = new DidiOrderWebhooksService(prisma, config, undefined, { persist: async () => { throw new Error('Should not forward'); } } as any,
-    { record: async (...args: any[]) => { captured = args; } } as any);
-  assert.deepEqual(await service.receive('A'.repeat(43), Buffer.from(JSON.stringify(event('deliveryStatus', 600)))), { errno: 0, errmsg: 'ok' });
-  assert.equal(captured[0], 'app');
-  assert.equal(captured[2].type, 'deliveryStatus');
+  const service = new DidiOrderWebhooksService(prisma, config, undefined, {
+    persist: async (input: any) => { copies.push(input); return String(copies.length); },
+    publish: (id: string) => { published.push(id); },
+  } as any, {
+    record: async (...args: any[]) => { captured.push(args); }, resolveAfterWebhook: async () => false,
+  } as any);
+  const events = [event('deliveryStatus', 120), event('deliveryStatus', 140), event('orderCancel')];
+  for (const value of events) {
+    const raw = Buffer.from(JSON.stringify(value));
+    assert.deepEqual(await service.receive('A'.repeat(43), raw), { errno: 0, errmsg: 'ok' });
+    assert.equal(copies.at(-1).rawBody, raw);
+    assert.equal(copies.at(-1).orderId, orderId);
+    assert.equal(copies.at(-1).eventType, value.type);
+    assert.equal(captured.at(-1)[0], 'app');
+    assert.equal(captured.at(-1)[2].type, value.type);
+  }
+  assert.deepEqual(published, ['1', '2', '3']);
+});
+
+test('a temporary forwarding failure does not prevent recording a status locally', async () => {
+  let recorded = false;
+  const prisma: any = {
+    application: { findFirst: async () => ({ id: 'app', appId }) },
+    didiOrderWebhookRequest: { create: async () => ({ id: 'request' }), update: async () => ({}) },
+  };
+  const service = new DidiOrderWebhooksService(prisma, config, undefined,
+    { persist: async () => { throw new Error('write failed'); } } as any,
+    { record: async () => { recorded = true; } } as any);
+  await assert.rejects(service.receive('A'.repeat(43), Buffer.from(JSON.stringify(event('deliveryStatus', 600)))),
+    /forwarding could not be persisted/);
+  assert.equal(recorded, true);
 });
 
 test('a cancellation webhook acknowledges the saved event even if immediate detail lookup fails', async () => {

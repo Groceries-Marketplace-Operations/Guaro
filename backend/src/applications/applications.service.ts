@@ -31,6 +31,8 @@ const ORDER_WEBHOOK_SELECT = {
   orderWebhookRotatedAt: true,
   orderWebhookDisabledAt: true,
   orderWebhookAutoAccept: true,
+  orderWebhookSecondConfirmation: true,
+  orderWebhookSecondDelaySeconds: true,
   country: true,
   orderWebhookProfitMode: true,
   orderWebhookProfitValue: true,
@@ -281,9 +283,22 @@ export class ApplicationsService {
 
   async updateOrderWebhookSettings(id: string, dto: UpdateOrderWebhookSettingsDto) {
     if (typeof dto.autoAccept !== 'boolean') throw new BadRequestException('autoAccept must be a boolean');
+    if (dto.secondConfirmation !== undefined && typeof dto.secondConfirmation !== 'boolean') {
+      throw new BadRequestException('secondConfirmation must be a boolean');
+    }
+    if (dto.secondDelaySeconds !== undefined && (!Number.isInteger(dto.secondDelaySeconds)
+      || dto.secondDelaySeconds < 1 || dto.secondDelaySeconds > 120)) {
+      throw new BadRequestException('secondDelaySeconds must be an integer between 1 and 120');
+    }
     await this.orderWebhookApplication(id);
     const updated = await this.prisma.application.update({
-      where: { id }, data: { orderWebhookAutoAccept: dto.autoAccept }, select: ORDER_WEBHOOK_SELECT,
+      where: { id },
+      data: {
+        orderWebhookAutoAccept: dto.autoAccept,
+        ...(dto.secondConfirmation !== undefined ? { orderWebhookSecondConfirmation: dto.secondConfirmation } : {}),
+        ...(dto.secondDelaySeconds !== undefined ? { orderWebhookSecondDelaySeconds: dto.secondDelaySeconds } : {}),
+      },
+      select: ORDER_WEBHOOK_SELECT,
     });
     return this.orderWebhookResponse(updated);
   }
@@ -456,6 +471,8 @@ export class ApplicationsService {
       createdAt: application.orderWebhookCreatedAt,
       rotatedAt: application.orderWebhookRotatedAt,
       autoAccept: application.orderWebhookAutoAccept !== false,
+      secondConfirmation: application.orderWebhookSecondConfirmation !== false,
+      secondDelaySeconds: application.orderWebhookSecondDelaySeconds ?? 10,
       lastReceivedAt: lastReceived?.createdAt ?? null,
       lastAcceptedAt: lastAccepted?.acceptedAt ?? null,
       lastError: lastFailed?.errorMessage ?? lastFailed?.remoteErrmsg ?? null,

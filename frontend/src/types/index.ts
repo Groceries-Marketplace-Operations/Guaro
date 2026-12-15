@@ -169,6 +169,8 @@ export interface Application {
 export interface ApplicationOrderWebhook {
   enabled: boolean;
   autoAccept: boolean;
+  secondConfirmation: boolean;
+  secondDelaySeconds: number;
   url: string | null;
   createdAt: string | null;
   rotatedAt: string | null;

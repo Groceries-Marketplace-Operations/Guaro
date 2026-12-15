@@ -152,7 +152,7 @@ export const applicationsApi = {
     client.post<import('../types').ApplicationOrderWebhook>(`/applications/${id}/order-webhook/rotate`),
   disableOrderWebhook: (id: string) =>
     client.delete<import('../types').ApplicationOrderWebhook>(`/applications/${id}/order-webhook`),
-  updateOrderWebhookSettings: (id: string, data: { autoAccept: boolean }) =>
+  updateOrderWebhookSettings: (id: string, data: { autoAccept: boolean; secondConfirmation?: boolean; secondDelaySeconds?: number }) =>
     client.patch<import('../types').ApplicationOrderWebhook>(`/applications/${id}/order-webhook`, data),
   updateOrderWebhookFinance: (id: string, data: {
     mode: import('../types').DidiOrderWebhookProfitMode | null;

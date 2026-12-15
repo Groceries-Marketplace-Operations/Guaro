@@ -30,11 +30,13 @@ import {
   getAuthToken,
   parseJsonKeepingIds,
 } from '../queue/handlers/didi-food.util';
-import { DidiOrderForwardingService } from './didi-order-forwarding.service';
+import { DidiOrderForwardingService, EnqueueDidiOrderForwardingInput } from './didi-order-forwarding.service';
 import { CompletionRateOrderService } from './completion-rate-order.service';
 
 export const DIDI_ORDER_WEBHOOK_MAX_BODY_BYTES = 1024 * 1024;
 export const DIDI_ORDER_WEBHOOK_SECOND_ACCEPTANCE_DELAY_MS = 10_000;
+// This safety interval applies only when the outcome of a failed POST is unknown.
+const AMBIGUOUS_CONFIRMATION_RETRY_MS = 10_000;
 const DIDI_ORDER_CONFIRM_TIMEOUT_MS = 30_000;
 export const DIDI_ORDER_ACCEPTANCE_TIMEOUT_MS = 190_000;
 // A live request must never be reclaimed while it can still be resolving or
@@ -169,11 +171,21 @@ function parseDidiOrderWebhookEnvelope(rawBody: Buffer) {
   } catch {
     throw new BadRequestException('Webhook body must be valid JSON');
   }
-  const root = asRecord(parsed, 'Webhook body');
-  // Only an exact top-level discriminator is accepted. Nested text must never
-  // make an unrelated delivery look like an orderNew event.
-  if (!['orderNew', 'deliveryStatus', 'orderCancel'].includes(String(root.type))) throw new BadRequestException('Unsupported order event type');
-  return root;
+  return asRecord(parsed, 'Webhook body');
+}
+
+// These are audit and routing labels only. Never rebuild the forwarded body
+// from parsed JSON or use a nested type to decide whether to confirm an order.
+function forwardingMetadata(root: Record<string, unknown>) {
+  const data = root.data as Record<string, unknown> | null;
+  const info = data?.order_info as Record<string, unknown> | null;
+  const orderId = data?.order_id ?? info?.order_id ?? root.order_id;
+  const text = typeof orderId === 'string' || typeof orderId === 'number' ? String(orderId).trim() : '';
+  return {
+    orderId: INTEGER_ID_PATTERN.test(text) ? text : '',
+    eventType: typeof root.type === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(root.type)
+      ? root.type : 'unknown',
+  };
 }
 
 function parseDidiOrderWebhookRoot(root: Record<string, unknown>): DidiOrderWebhookPayload {
@@ -287,6 +299,8 @@ export class DidiOrderWebhooksService {
         appId: true,
         appSecret: true,
         orderWebhookAutoAccept: true,
+        orderWebhookSecondConfirmation: true,
+        orderWebhookSecondDelaySeconds: true,
         country: true,
         orderWebhookProfitMode: true,
         orderWebhookProfitValue: true,
@@ -298,8 +312,21 @@ export class DidiOrderWebhooksService {
     if (!rawBody) throw new BadRequestException('Raw webhook body is unavailable');
     const webhookRoot = parseDidiOrderWebhookEnvelope(rawBody);
     if (webhookRoot.type !== 'orderNew') {
+      if (webhookRoot.app_id !== undefined && requiredIntegerId(webhookRoot.app_id, 'app_id') !== application.appId) {
+        throw new BadRequestException('Payload app_id does not match webhook application');
+      }
+      // Forward before the local lifecycle parser can reject an unfamiliar
+      // type or status. The URL token scopes the copy to this application.
+      const copy = await this.forwardCopy({
+        applicationId: application.id, rawBody, ...forwardingMetadata(webhookRoot),
+      });
+      if (webhookRoot.type !== 'deliveryStatus' && webhookRoot.type !== 'orderCancel') {
+        if (copy === 'disabled') throw new BadRequestException('Unsupported order event type');
+        if (copy === 'failed') throw new BadGatewayException('Order webhook forwarding could not be persisted');
+        return { errno: 0, errmsg: 'ok' };
+      }
       if (!this.completionOrders) throw new BadRequestException('Order lifecycle receiver unavailable');
-      const log = await this.prisma.didiOrderWebhookRequest.create({ data: { applicationId: application.id, type: String(webhookRoot.type) }, select: { id: true } });
+      const log = await this.prisma.didiOrderWebhookRequest.create({ data: { applicationId: application.id, type: webhookRoot.type }, select: { id: true } });
       try {
         await this.completionOrders.record(application.id, application.appId, webhookRoot);
         // Resolve a generic cancellation as soon as it is durably recorded.
@@ -310,12 +337,18 @@ export class DidiOrderWebhooksService {
           void this.completionOrders.resolveAfterWebhook(application, webhookRoot)
             .catch(() => this.logger.warn('Cancellation detail lookup failed; the CR job will retry'));
         }
+        // Even a temporary outbox failure must not lose local CR information.
+        if (copy === 'failed') throw new BadGatewayException('Order webhook forwarding could not be persisted');
         const data = webhookRoot.data as Record<string, unknown>;
         await this.completeRequest(log.id, requestStartedAt, { stage: 'completed', outcome: 'accepted', localHttpStatus: 200,
           orderId: String(data.order_id), appShopId: webhookRoot.app_shop_id == null ? null : String(webhookRoot.app_shop_id) });
       } catch (error) {
         const status = error instanceof HttpException ? error.getStatus() : 500;
-        await this.completeRequest(log.id, requestStartedAt, { stage: 'validation', outcome: status >= 500 ? 'failed' : 'rejected', localHttpStatus: status, errorMessage: 'Order lifecycle event could not be recorded' });
+        await this.completeRequest(log.id, requestStartedAt, {
+          stage: 'validation', outcome: status >= 500 ? 'failed' : 'rejected', localHttpStatus: status,
+          errorMessage: copy === 'failed' ? 'Order webhook forwarding could not be persisted'
+            : 'Order lifecycle event could not be recorded',
+        });
         throw error;
       }
       return { errno: 0, errmsg: 'ok' };
@@ -332,44 +365,20 @@ export class DidiOrderWebhooksService {
 
     try {
       stage = 'validation';
-      const payload = parseDidiOrderWebhookRoot(webhookRoot);
-      if (payload.appId !== application.appId) {
+      if (webhookRoot.app_id !== undefined && requiredIntegerId(webhookRoot.app_id, 'app_id') !== application.appId) {
         throw new BadRequestException('Payload app_id does not match webhook application');
       }
+      const copy = await this.forwardCopy({
+        applicationId: application.id, requestId: requestLog.id,
+        ...forwardingMetadata(webhookRoot), rawBody,
+      });
+      const payload = parseDidiOrderWebhookRoot(webhookRoot);
       await this.completionOrders?.record(application.id, application.appId, webhookRoot);
-
-      // Durably persist the canonical body before shop resolution. Publishing
-      // that row to Redis remains detached, so queue latency/outage cannot
-      // consume the order-confirmation budget. Persistence errors are isolated
-      // as well: forwarding can never alter the DiDi confirmation outcome.
-      let forwardingDeliveryId: string | null | undefined;
-      try {
-        forwardingDeliveryId = await this.orderForwarding?.persist({
-          applicationId: application.id,
-          requestId: requestLog.id,
-          orderId: payload.orderId,
-          eventType: payload.type,
-          rawBody,
-        });
-      } catch {
-        this.logger.warn('An order webhook forwarding delivery could not be persisted');
-        // In receive-only mode a configured forwarding delivery must be durable
-        // before acknowledging, so a provider retry can recover a storage outage.
-        if (application.orderWebhookAutoAccept === false) {
-          throw new BadGatewayException('Order webhook forwarding could not be persisted');
-        }
-      }
-      if (forwardingDeliveryId) {
-        try {
-          this.orderForwarding?.publish(forwardingDeliveryId);
-        } catch {
-          this.logger.warn('An order webhook forwarding delivery could not be published');
-        }
-      }
 
       // The switch applies to this reception only. In-flight accepted requests
       // keep their existing retry/budget semantics; OFF never consumes a confirmation slot.
       if (application.orderWebhookAutoAccept === false) {
+        if (copy === 'failed') throw new BadGatewayException('Order webhook forwarding could not be persisted');
         stage = 'idempotency';
         const skipped = await this.persistSkippedAcceptance(application.id, payload);
         eventId = skipped.id;
@@ -395,10 +404,14 @@ export class DidiOrderWebhooksService {
           type: payload.type,
         },
       });
+      const secondDelayMs = application.orderWebhookSecondConfirmation === false
+        ? null
+        : (application.orderWebhookSecondDelaySeconds ?? DIDI_ORDER_WEBHOOK_SECOND_ACCEPTANCE_DELAY_MS / 1000) * 1000;
       const duplicate = await this.findResolvedDuplicate(
         application.id,
         payload,
         acceptanceDeadlineAt,
+        secondDelayMs,
       );
       if (duplicate) {
         eventId = duplicate.id;
@@ -488,6 +501,7 @@ export class DidiOrderWebhooksService {
         candidate.shopResolutionSource,
         resolvedPayload,
         financials,
+        secondDelayMs,
       );
       eventId = event.id;
       await this.prisma.didiOrderWebhookRequest.update({
@@ -731,21 +745,24 @@ export class DidiOrderWebhooksService {
         acceptedRequest,
       );
 
-      await this.tryAutomaticSecondConfirmation({
-        event: {
-          ...event,
-          acceptedCount: event.acceptedCount + 1,
-          confirmationCalls: Math.max(event.confirmationCalls, event.acceptedCount) + 1,
-        },
-        candidate,
-        authToken: authenticated.authToken,
-        orderId: payload.orderId,
-        sourceTimestamp: payload.sourceTimestamp,
-        requestId: requestLog.id,
-        requestStartedAt,
-        acceptedRequest,
-        acceptanceDeadlineAt,
-      });
+      if (secondDelayMs !== null) {
+        await this.tryAutomaticSecondConfirmation({
+          event: {
+            ...event,
+            acceptedCount: event.acceptedCount + 1,
+            confirmationCalls: Math.max(event.confirmationCalls, event.acceptedCount) + 1,
+          },
+          candidate,
+          authToken: authenticated.authToken,
+          orderId: payload.orderId,
+          sourceTimestamp: payload.sourceTimestamp,
+          requestId: requestLog.id,
+          requestStartedAt,
+          acceptedRequest,
+          acceptanceDeadlineAt,
+          secondDelayMs,
+        });
+      }
       return {
         accepted: true,
         deduplicated: false,
@@ -769,6 +786,24 @@ export class DidiOrderWebhooksService {
       });
       throw error;
     }
+  }
+
+  private async forwardCopy(input: EnqueueDidiOrderForwardingInput) {
+    let deliveryId: string | null | undefined;
+    try {
+      deliveryId = await this.orderForwarding?.persist(input);
+    } catch {
+      this.logger.warn('An order webhook forwarding delivery could not be persisted');
+      return 'failed' as const;
+    }
+    if (!deliveryId) return 'disabled' as const;
+    try {
+      this.orderForwarding?.publish(deliveryId);
+    } catch {
+      // The recovery loop can publish it from the durable row.
+      this.logger.warn('An order webhook forwarding delivery could not be published');
+    }
+    return 'queued' as const;
   }
 
   private completeRequest(
@@ -908,8 +943,8 @@ export class DidiOrderWebhooksService {
     });
   }
 
-  private async waitForAutomaticSecondAcceptance(deadlineAt: number) {
-    const waitMs = DIDI_ORDER_WEBHOOK_SECOND_ACCEPTANCE_DELAY_MS + 25;
+  private async waitForAutomaticSecondAcceptance(deadlineAt: number, secondDelayMs: number) {
+    const waitMs = secondDelayMs + 25;
     const requiredRemainingMs = waitMs
       + DIDI_ORDER_CONFIRM_RESERVE_MS
       + DIDI_ORDER_FINAL_AUDIT_RESERVE_MS;
@@ -928,12 +963,13 @@ export class DidiOrderWebhooksService {
     requestStartedAt: number;
     acceptedRequest: Prisma.DidiOrderWebhookRequestUncheckedUpdateInput;
     acceptanceDeadlineAt: number;
+    secondDelayMs: number;
   }) {
     if (args.event.acceptedCount !== 1 || args.event.confirmationCalls >= 2) return;
     let second: ClaimedEvent | null = null;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      if (!await this.waitForAutomaticSecondAcceptance(args.acceptanceDeadlineAt)) return;
+      if (!await this.waitForAutomaticSecondAcceptance(args.acceptanceDeadlineAt, args.secondDelayMs)) return;
       second = await this.claimSecondAcceptance(
         args.event.id,
         args.candidate.localShopId,
@@ -942,6 +978,7 @@ export class DidiOrderWebhooksService {
         args.candidate.remoteShopValidated,
         args.candidate.shopResolutionSource,
         args.sourceTimestamp,
+        args.secondDelayMs,
       );
       if (!second) return;
 
@@ -989,6 +1026,7 @@ export class DidiOrderWebhooksService {
     applicationId: string,
     payload: DidiOrderWebhookPayload,
     acceptanceDeadlineAt: number,
+    secondDelayMs: number | null,
   ) {
     const existing = await this.prisma.didiOrderWebhookEvent.findUnique({
       where: {
@@ -1027,6 +1065,23 @@ export class DidiOrderWebhooksService {
     }
     // A reception while auto-accept was OFF must not suppress a later ON delivery.
     if (existing.status === 'acceptance_skipped') return null;
+    const duplicate = {
+      id: existing.id,
+      status: existing.status,
+      appShopId: existing.appShopId,
+      didiShopId: existingDidiShopId,
+      remoteShopValidated: existing.remoteShopValidated,
+      // During the zero-downtime migration window the previous writer can
+      // persist remote_shop_validated=true while relying on the new column's
+      // `local` default. Treat that legacy combination as remote evidence.
+      shopResolutionSource: normalizeLegacyResolutionSource(
+        existing.shopResolutionSource,
+        existing.remoteShopValidated,
+      ),
+      acceptedCount: existing.acceptedCount,
+      confirmationCalls: existing.confirmationCalls,
+    };
+    if (secondDelayMs === null && existing.acceptedCount > 0) return duplicate;
     const effectiveConfirmationCalls = Math.max(
       existing.confirmationCalls,
       existing.acceptedCount,
@@ -1053,12 +1108,13 @@ export class DidiOrderWebhooksService {
     const failedConfirmationBudgetExhausted = existing.status === 'failed';
     if (!payload.shopId && !failedConfirmationBudgetExhausted) return null;
     if (
-      existing.status === 'accepted'
+      secondDelayMs !== null
+      && existing.status === 'accepted'
       && existing.acceptedCount === 1
       && Math.max(existing.confirmationCalls, existing.acceptedCount) < 2
       && existing.acceptedAt
       && existing.acceptedAt.getTime()
-        <= Date.now() - DIDI_ORDER_WEBHOOK_SECOND_ACCEPTANCE_DELAY_MS
+        <= Date.now() - secondDelayMs
     ) {
       return null;
     }
@@ -1068,22 +1124,7 @@ export class DidiOrderWebhooksService {
     ) {
       return null;
     }
-    return {
-      id: existing.id,
-      status: existing.status,
-      appShopId: existing.appShopId,
-      didiShopId: existingDidiShopId,
-      remoteShopValidated: existing.remoteShopValidated,
-      // During the zero-downtime migration window the previous writer can
-      // persist remote_shop_validated=true while relying on the new column's
-      // `local` default. Treat that legacy combination as remote evidence.
-      shopResolutionSource: normalizeLegacyResolutionSource(
-        existing.shopResolutionSource,
-        existing.remoteShopValidated,
-      ),
-      acceptedCount: existing.acceptedCount,
-      confirmationCalls: existing.confirmationCalls,
-    };
+    return duplicate;
   }
 
   private async waitForAmbiguousRetryBarrier(
@@ -1091,10 +1132,10 @@ export class DidiOrderWebhooksService {
     acceptanceDeadlineAt: number,
   ) {
     const waitMs = failedAt.getTime()
-      + DIDI_ORDER_WEBHOOK_SECOND_ACCEPTANCE_DELAY_MS
+      + AMBIGUOUS_CONFIRMATION_RETRY_MS
       - Date.now();
     if (waitMs <= 0) return;
-    if (waitMs > DIDI_ORDER_WEBHOOK_SECOND_ACCEPTANCE_DELAY_MS + 1_000) {
+    if (waitMs > AMBIGUOUS_CONFIRMATION_RETRY_MS + 1_000) {
       throw new BadGatewayException('Ambiguous DiDi confirmation retry timestamp is invalid');
     }
     const boundedWaitMs = waitMs + 25;
@@ -1499,6 +1540,7 @@ export class DidiOrderWebhooksService {
     shopResolutionSource: DidiOrderWebhookShopResolutionSource,
     payload: DidiOrderWebhookPayload & { appShopId: string },
     financials: DidiOrderFinancialSnapshot,
+    secondDelayMs: number | null,
   ): Promise<ClaimedEvent> {
     try {
       const created = await this.prisma.didiOrderWebhookEvent.create({
@@ -1572,12 +1614,14 @@ export class DidiOrderWebhooksService {
     if (existing.appShopId !== payload.appShopId && !payload.shopId) {
       throw new BadRequestException('order_id was previously received for another app_shop_id');
     }
+    const acceptanceLimit = secondDelayMs === null ? 1 : 2;
     if (
-      existing.acceptedCount >= 2
+      existing.acceptedCount >= acceptanceLimit
       || Math.max(existing.confirmationCalls, existing.acceptedCount) >= 2
     ) return { ...existing, claimed: false };
 
     if (existing.status === 'accepted') {
+      if (secondDelayMs === null) return { ...existing, claimed: false };
       const secondAcceptance = await this.claimSecondAcceptance(
         existing.id,
         shopId,
@@ -1586,12 +1630,13 @@ export class DidiOrderWebhooksService {
         remoteShopValidated,
         shopResolutionSource,
         payload.sourceTimestamp,
+        secondDelayMs,
       );
       if (secondAcceptance) return secondAcceptance;
     } else {
       const staleBefore = new Date(Date.now() - DIDI_ORDER_WEBHOOK_STALE_PROCESSING_MS);
       const ambiguousRetryBefore = new Date(
-        Date.now() - DIDI_ORDER_WEBHOOK_SECOND_ACCEPTANCE_DELAY_MS,
+        Date.now() - AMBIGUOUS_CONFIRMATION_RETRY_MS,
       );
       const reclaimableWhere = existing.status === 'acceptance_skipped'
         ? { id: existing.id, status: 'acceptance_skipped' as const, acceptedCount: 0, confirmationCalls: 0 }
@@ -1608,7 +1653,7 @@ export class DidiOrderWebhooksService {
         : {
             id: existing.id,
             status: 'processing' as const,
-            acceptedCount: { lt: 2 },
+            acceptedCount: { lt: acceptanceLimit },
             confirmationCalls: { lt: 2 },
             startedAt: { lt: staleBefore },
           };
@@ -1690,6 +1735,7 @@ export class DidiOrderWebhooksService {
     remoteShopValidated: boolean,
     shopResolutionSource: DidiOrderWebhookShopResolutionSource,
     sourceTimestamp: string,
+    secondDelayMs: number,
   ): Promise<ClaimedEvent | null> {
     const claimed = await this.prisma.$queryRaw<Array<{
       id: string;
@@ -1718,7 +1764,7 @@ export class DidiOrderWebhooksService {
         AND GREATEST("confirmation_calls", "accepted_count") < 2
         AND "accepted_at" IS NOT NULL
         AND "accepted_at" <= CURRENT_TIMESTAMP
-          - (${DIDI_ORDER_WEBHOOK_SECOND_ACCEPTANCE_DELAY_MS} * INTERVAL '1 millisecond')
+          - (${secondDelayMs} * INTERVAL '1 millisecond')
       RETURNING
         "id",
         "status",

@@ -631,6 +631,8 @@ export default function ApplicationsPage() {
                 key={`acceptance-${webhookApp.id}`}
                 applicationId={webhookApp.id}
                 autoAccept={webhookQuery.data.autoAccept !== false}
+                secondConfirmation={webhookQuery.data.secondConfirmation !== false}
+                secondDelaySeconds={webhookQuery.data.secondDelaySeconds ?? 10}
                 onSaved={updatedWebhook => {
                   qc.setQueryData(['application-order-webhook', webhookApp.id], updatedWebhook);
                   qc.invalidateQueries({ queryKey: ['applications'] });
