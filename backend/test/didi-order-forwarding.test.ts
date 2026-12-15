@@ -216,7 +216,7 @@ test('publishing a durable delivery does not wait for a slow Redis operation', a
   await queueStarted;
 });
 
-test('application webhook config returns forwarding state and retains its URL when disabled', async () => {
+function forwardingAdmin(hasKaBrand: boolean) {
   const now = new Date('2026-10-19T12:00:00.000Z');
   let target: {
     id: string;
@@ -240,6 +240,15 @@ test('application webhook config returns forwarding state and retains its URL wh
   };
   const prisma = {
     application: { findUnique: async () => application },
+    brand: {
+      findFirst: async (query: unknown) => {
+        assert.deepEqual(query, {
+          where: { applicationId: application.id, kaType: 'KA', deletedAt: null },
+          select: { id: true },
+        });
+        return hasKaBrand ? { id: 'ka-brand' } : null;
+      },
+    },
     didiOrderWebhookEvent: { findFirst: async () => null },
     didiOrderWebhookForwardTarget: {
       findUnique: async () => target,
@@ -273,7 +282,35 @@ test('application webhook config returns forwarding state and retains its URL wh
     get: (name: string, fallback?: string) => name === 'NODE_ENV' ? 'test' : fallback,
   };
   const subject = new ApplicationsService(prisma as never, config as never);
+  return { subject, now, getTarget: () => target };
+}
 
+test('KA forwarding defaults to no retry on missing response on read and first save', async () => {
+  const { subject, getTarget } = forwardingAdmin(true);
+  const before = await subject.getOrderWebhook('application-1');
+  assert.equal(before.forwarding.retryOnNoResponse, false);
+  assert.equal(before.forwarding.timeoutSeconds, 5);
+  assert.equal(before.forwarding.enabled, false);
+  assert.equal(getTarget(), null);
+  const saved = await subject.updateOrderWebhookForwarding('application-1', {
+    enabled: true, url: 'http://127.0.0.1:4567/orders',
+  });
+  assert.equal(saved.forwarding.retryOnNoResponse, false);
+  assert.equal(saved.forwarding.enabled, true);
+  assert.equal(saved.forwarding.timeoutSeconds, 5);
+  await subject.updateOrderWebhookForwarding('application-1', {
+    enabled: true, retryOnNoResponse: true,
+  });
+  const updated = await subject.updateOrderWebhookForwarding('application-1', {
+    enabled: true, timeoutSeconds: 8,
+  });
+  assert.equal(updated.forwarding.retryOnNoResponse, true);
+});
+
+test('application webhook config returns forwarding state and retains its URL when disabled', async () => {
+  const { subject, now, getTarget } = forwardingAdmin(false);
+  const before = await subject.getOrderWebhook('application-1');
+  assert.equal(before.forwarding.retryOnNoResponse, true);
   const enabled = await subject.updateOrderWebhookForwarding('application-1', {
     enabled: true,
     url: 'http://127.0.0.1:4567/orders',
@@ -291,7 +328,7 @@ test('application webhook config returns forwarding state and retains its URL wh
   const configured = await subject.updateOrderWebhookForwarding('application-1', { enabled: true, timeoutSeconds: 30, retryOnNoResponse: false });
   assert.equal(configured.forwarding.timeoutSeconds, 30);
   assert.equal(configured.forwarding.retryOnNoResponse, false);
-  assert.equal((target as { revision: number } | null)?.revision, 1);
+  assert.equal(getTarget()?.revision, 1);
 
   const disabled = await subject.updateOrderWebhookForwarding('application-1', {
     enabled: false,
@@ -301,7 +338,7 @@ test('application webhook config returns forwarding state and retains its URL wh
   assert.equal(disabled.forwarding.retryOnNoResponse, false);
   assert.equal(disabled.forwarding.url, 'http://127.0.0.1:4567/orders');
   assert.equal(disabled.forwarding.hostname, '127.0.0.1');
-  assert.equal((target as { revision: number } | null)?.revision, 2);
+  assert.equal(getTarget()?.revision, 2);
 });
 
 test('processor posts the exact body with delivery headers and purges it after success', async () => {

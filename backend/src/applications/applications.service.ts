@@ -361,8 +361,9 @@ export class ApplicationsService {
       },
     });
 
+    const current = existing ?? await this.forwardingDefaults(id);
     let settings: ReturnType<typeof normalizeForwardingSettings>;
-    try { settings = normalizeForwardingSettings(dto, existing ?? undefined); }
+    try { settings = normalizeForwardingSettings(dto, current); }
     catch (error) { throw new BadRequestException((error as Error).message); }
 
     let validated: ReturnType<typeof validateForwardingUrl> | undefined;
@@ -508,6 +509,15 @@ export class ApplicationsService {
     };
   }
 
+  // With no destination yet, the form and the first save must use the same default.
+  private async forwardingDefaults(applicationId: string) {
+    const kaBrand = await this.prisma.brand.findFirst({
+      where: { applicationId, kaType: 'KA', deletedAt: null },
+      select: { id: true },
+    });
+    return { retryOnNoResponse: !kaBrand };
+  }
+
   private async orderWebhookForwardingResponse(applicationId: string) {
     const target = await this.prisma.didiOrderWebhookForwardTarget.findUnique({
       where: { applicationId },
@@ -538,7 +548,7 @@ export class ApplicationsService {
     if (!target) {
       return {
         enabled: false,
-        ...normalizeForwardingSettings({}),
+        ...normalizeForwardingSettings({}, await this.forwardingDefaults(applicationId)),
         url: null,
         hostname: null,
         updatedAt: null,
