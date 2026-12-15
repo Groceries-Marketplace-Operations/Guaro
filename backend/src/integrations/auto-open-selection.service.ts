@@ -9,19 +9,21 @@ import {
   STORE_EMERGENCY_LIVE_STATUSES,
   storeEmergencyLiveWhere,
 } from './store-emergency-status';
+import { activeCrClosureWhere } from './store-cr.util';
 
 // Product decision: partial_restored and restore_failed are intentionally not
 // live emergencies for Auto Open. Keep every preview and execution query on
 // this shared policy so the UI cannot drift from the worker.
 export const LIVE_AUTO_OPEN_EMERGENCY_STATUSES = STORE_EMERGENCY_LIVE_STATUSES;
 
-export type AutoOpenStoreInclusion = 'included' | 'emergency' | 'configuration';
+export type AutoOpenStoreInclusion = 'included' | 'emergency' | 'cr' | 'configuration';
 export type AutoOpenEmergencyScope = 'brand' | 'store';
 
 export interface AutoOpenStoreSummary {
   totalStores: number;
   includedStores: number;
   emergencyProtectedStores: number;
+  crProtectedStores: number;
   configurationBlockedStores: number;
   calculatedAt: string;
 }
@@ -32,6 +34,7 @@ export interface AutoOpenSummaryIndex {
   activeApplicationBrandIds: Set<string>;
   allBrandProtectedBrandIds: Set<string>;
   targetedProtectedShopIds: Set<string>;
+  crProtectedShopIds: Set<string>;
   calculatedAt: string;
 }
 
@@ -44,6 +47,7 @@ export function emptyAutoOpenStoreSummary(calculatedAt: string): AutoOpenStoreSu
     totalStores: 0,
     includedStores: 0,
     emergencyProtectedStores: 0,
+    crProtectedStores: 0,
     configurationBlockedStores: 0,
     calculatedAt,
   };
@@ -66,6 +70,7 @@ export interface AutoOpenResolvedInclusion {
   activeApplicationBrandIds: Set<string>;
   allBrandProtectedBrandIds: Set<string>;
   targetedProtectedShopIds: Set<string>;
+  crProtectedShopIds: Set<string>;
 }
 
 export function autoOpenInclusionWhere(
@@ -89,10 +94,13 @@ export function autoOpenInclusionWhere(
       ],
     };
   }
+  if (inclusion === AutoOpenStoreInclusionFilter.cr) {
+    return { id: { in: [...resolved.crProtectedShopIds] } };
+  }
   if (inclusion === AutoOpenStoreInclusionFilter.included) {
     return {
       brandId: { in: activeApplicationBrandIds, notIn: allBrandProtectedBrandIds },
-      id: { notIn: targetedProtectedShopIds },
+      id: { notIn: [...targetedProtectedShopIds, ...resolved.crProtectedShopIds] },
     };
   }
   return undefined;
@@ -149,6 +157,7 @@ export class AutoOpenSelectionService {
         activeApplicationBrandIds: new Set(),
         allBrandProtectedBrandIds: new Set(),
         targetedProtectedShopIds: new Set(),
+        crProtectedShopIds: new Set(),
         calculatedAt: calculatedAtIso,
       };
     }
@@ -212,6 +221,25 @@ export class AutoOpenSelectionService {
       protectedShopIdsByBrand.set(target.shop.brandId, protectedIds);
     }
 
+    // Match the worker's precedence. A live emergency already excludes its
+    // targets, even if a CR closure also protects the same store.
+    const closures = targetEligibleBrandIds.length
+      ? await this.prisma.storeCrClosure.findMany({
+        where: {
+          ...activeCrClosureWhere(calculatedAt),
+          shop: { deletedAt: null, brandId: { in: targetEligibleBrandIds } },
+        },
+        select: { shopId: true, shop: { select: { brandId: true } } },
+      })
+      : [];
+    const crProtectedShopIds = new Set<string>();
+    const crCounts = new Map<string, number>();
+    for (const { shopId, shop } of closures) {
+      if (targetedProtectedShopIds.has(shopId) || crProtectedShopIds.has(shopId)) continue;
+      crProtectedShopIds.add(shopId);
+      crCounts.set(shop.brandId, (crCounts.get(shop.brandId) ?? 0) + 1);
+    }
+
     for (const membership of memberships) {
       const totalStores = membership.brand._count.shops;
       const activeApplication = membership.brand.application?.deletedAt === null;
@@ -221,9 +249,12 @@ export class AutoOpenSelectionService {
         : allBrandProtected.has(membership.brandId)
           ? totalStores
           : Math.min(totalStores, protectedShopIdsByBrand.get(membership.brandId)?.size ?? 0);
+      const eligible = totalStores - configurationBlockedStores - emergencyProtectedStores;
+      const crProtectedStores = Math.min(eligible, crCounts.get(membership.brandId) ?? 0);
       const summary: AutoOpenStoreSummary = {
         totalStores,
-        includedStores: totalStores - configurationBlockedStores - emergencyProtectedStores,
+        includedStores: eligible - crProtectedStores,
+        crProtectedStores,
         emergencyProtectedStores,
         configurationBlockedStores,
         calculatedAt: calculatedAtIso,
@@ -233,6 +264,7 @@ export class AutoOpenSelectionService {
       poolSummary.totalStores += summary.totalStores;
       poolSummary.includedStores += summary.includedStores;
       poolSummary.emergencyProtectedStores += summary.emergencyProtectedStores;
+      poolSummary.crProtectedStores += crProtectedStores;
       poolSummary.configurationBlockedStores += summary.configurationBlockedStores;
       byPool.set(membership.poolId, poolSummary);
     }
@@ -243,6 +275,7 @@ export class AutoOpenSelectionService {
       activeApplicationBrandIds: new Set(activeApplicationBrandIds),
       allBrandProtectedBrandIds: allBrandProtected,
       targetedProtectedShopIds,
+      crProtectedShopIds,
       calculatedAt: calculatedAtIso,
     };
   }
@@ -307,7 +340,7 @@ export class AutoOpenSelectionService {
         .map(target => target.emergency)
         .find(emergency => emergency.brandId === shop.brand.id);
       let inclusionState: AutoOpenStoreInclusion = 'included';
-      let reason: 'missing_active_application' | 'live_brand_emergency' | 'live_store_emergency' | null = null;
+      let reason: 'missing_active_application' | 'live_brand_emergency' | 'live_store_emergency' | 'active_cr_closure' | null = null;
       let emergency: {
         id: string;
         mode: string;
@@ -340,6 +373,9 @@ export class AutoOpenSelectionService {
             scope: 'store',
           }
           : null;
+      } else if (summaries.crProtectedShopIds.has(shop.id)) {
+        inclusionState = 'cr';
+        reason = 'active_cr_closure';
       }
 
       return {

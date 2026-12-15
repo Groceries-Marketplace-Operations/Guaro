@@ -45,6 +45,12 @@ test('pool summaries are disjoint, ignore deleted records, and give missing appl
         ];
       },
     },
+    storeCrClosure: {
+      findMany: async (args: any) => {
+        captured.cr = args;
+        return ['target-shop-1', 'cr-shop', 'cr-shop'].map(shopId => ({ shopId, shop: { brandId: 'brand-targeted' } }));
+      },
+    },
     storeEmergency: {
       findMany: async (args: any) => {
         captured.allBrand = args;
@@ -82,14 +88,15 @@ test('pool summaries are disjoint, ignore deleted records, and give missing appl
 
   assert.deepEqual(summary, {
     totalStores: 10,
-    includedStores: 4,
+    includedStores: 3,
+    crProtectedStores: 1,
     emergencyProtectedStores: 4,
     configurationBlockedStores: 2,
     calculatedAt: FIXED_TIME.toISOString(),
   });
   assert.equal(
     summary.totalStores,
-    summary.includedStores + summary.emergencyProtectedStores + summary.configurationBlockedStores,
+    summary.includedStores + summary.crProtectedStores + summary.emergencyProtectedStores + summary.configurationBlockedStores,
   );
   assert.deepEqual(
     result.byPoolBrand.get(autoOpenPoolBrandSummaryKey(POOL_ID, 'brand-configuration')),
@@ -97,10 +104,16 @@ test('pool summaries are disjoint, ignore deleted records, and give missing appl
       totalStores: 2,
       includedStores: 0,
       emergencyProtectedStores: 0,
+      crProtectedStores: 0,
       configurationBlockedStores: 2,
       calculatedAt: FIXED_TIME.toISOString(),
     },
   );
+  assert.deepEqual([...result.crProtectedShopIds], ['cr-shop']);
+  assert.deepEqual(captured.cr.where.status.in, ['pending', 'closing', 'closed', 'unknown']);
+  assert.deepEqual(captured.cr.where.operationalStart, { lte: FIXED_TIME });
+  assert.deepEqual(captured.cr.where.blockedUntil, { gt: FIXED_TIME });
+  assert.deepEqual(captured.cr.where.shop.brandId.in, ['brand-targeted', 'brand-included']);
   assert.equal(result.targetedProtectedShopIds.has('target-shop-1'), true);
   assert.equal(result.targetedProtectedShopIds.has('cross-brand-shop'), false);
   assert.equal(captured.memberships.where.brand.deletedAt, null);
@@ -163,15 +176,17 @@ test('store detail is paginated, searchable, classified with stable precedence, 
       emergencies: noEmergency,
     },
   ];
+  shops.push({ ...shops[3], id: 'shop-cr' });
   const prisma = {
     autoOpenPoolBrand: {
       findMany: async () => [
         membership('brand-configuration', 1, null),
         membership('brand-all', 1),
         membership('brand-targeted', 1),
-        membership('brand-included', 1),
+        membership('brand-included', 2),
       ],
     },
+    storeCrClosure: { findMany: async () => [{ shopId: 'shop-cr', shop: { brandId: 'brand-included' } }] },
     storeEmergency: { findMany: async () => [{ brandId: 'brand-all' }] },
     storeEmergencyTarget: {
       findMany: async () => [{
@@ -182,7 +197,7 @@ test('store detail is paginated, searchable, classified with stable precedence, 
     },
     shop: {
       findMany: async (args: any) => { captured.findMany = args; return shops; },
-      count: async (args: any) => { captured.count = args; return 4; },
+      count: async (args: any) => { captured.count = args; return 5; },
     },
   };
   const service = new AutoOpenSelectionService(prisma as never);
@@ -203,6 +218,7 @@ test('store detail is paginated, searchable, classified with stable precedence, 
     ['shop-brand-emergency', 'emergency', 'live_brand_emergency'],
     ['shop-targeted', 'emergency', 'live_store_emergency'],
     ['shop-included', 'included', null],
+    ['shop-cr', 'cr', 'active_cr_closure'],
   ]);
   assert.deepEqual(result.data[1].emergency, {
     id: 'emergency-brand', mode: 'all_brand', status: 'offline', scope: 'brand',
@@ -212,8 +228,8 @@ test('store detail is paginated, searchable, classified with stable precedence, 
   });
   assert.equal('brandId' in result.data[2].emergency!, false);
   assert.equal(result.summaryScope, 'pool');
-  assert.equal(result.summary.totalStores, 4);
-  assert.equal(result.total, 4);
+  assert.equal(result.summary.totalStores, 5);
+  assert.equal(result.total, 5);
   assert.equal(result.page, 2);
   assert.equal(result.limit, 2);
   assert.equal(remoteCalls, 0);
@@ -224,7 +240,12 @@ test('resolved inclusion filters cannot select a corrupt cross-brand emergency t
     activeApplicationBrandIds: new Set(['brand-a']),
     allBrandProtectedBrandIds: new Set<string>(),
     targetedProtectedShopIds: new Set(['matching-shop']),
+    crProtectedShopIds: new Set(['cr-shop']),
   };
+  const included = buildAutoOpenStoreWhere(POOL_ID, { inclusion: AutoOpenStoreInclusionFilter.included }, resolved);
+  assert.deepEqual((included.AND as any[])[1].id.notIn, ['matching-shop', 'cr-shop']);
+  const cr = buildAutoOpenStoreWhere(POOL_ID, { inclusion: AutoOpenStoreInclusionFilter.cr }, resolved);
+  assert.deepEqual((cr.AND as any[])[1], { id: { in: ['cr-shop'] } });
   const where = buildAutoOpenStoreWhere(POOL_ID, {
     inclusion: AutoOpenStoreInclusionFilter.emergency,
     search: 'Shop 7',
@@ -328,6 +349,7 @@ test('pool list attaches full-pool and per-brand summaries without embedding sho
     totalStores: 0,
     includedStores: 0,
     emergencyProtectedStores: 0,
+    crProtectedStores: 0,
     configurationBlockedStores: 0,
     calculatedAt,
   });

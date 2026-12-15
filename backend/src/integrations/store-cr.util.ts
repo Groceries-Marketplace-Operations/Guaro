@@ -12,11 +12,17 @@ export function operationalDay(country: string, now: Date) {
   return { start, end: new Date(start.getTime() + 86400_000) };
 }
 
-export function storeCrDecision(completed: number, cancelled: number, unknown: number, threshold: number, minimum: number) {
+export function activeCrClosureWhere(now: Date) {
+  return { status: { in: STORE_CR_BLOCKING_STATUSES }, operationalStart: { lte: now }, blockedUntil: { gt: now } };
+}
+
+export function storeCrDecision(completed: number, cancelled: number, unknown: number, threshold: number, minimum: number,
+  consecutiveCount = 0, consecutiveLimit = 0) {
   const total = completed + cancelled;
   const cr = total ? 100 * completed / total : null;
+  const streak = consecutiveLimit > 0 && consecutiveCount >= consecutiveLimit;
   return { cr, reason: unknown ? 'incomplete' : total < minimum ? 'insufficient_orders'
-    : cr !== null && cr <= threshold + 1e-9 ? 'closure_requested' : 'healthy' };
+    : streak || (cr !== null && cr <= threshold + 1e-9) ? 'closure_requested' : 'healthy' };
 }
 
 export function closureDestination(base?: string, group?: string) {
@@ -29,7 +35,7 @@ export function closureDestination(base?: string, group?: string) {
 
 export function crClosureConflict(blockedUntil: Date) {
   return new ConflictException({ code: STORE_CR_CONFLICT,
-    message: 'Auto Open blocked: store was closed for low CR during the current operational day', blockedUntil });
+    message: 'Auto Open blocked: store is protected by a CR closure during the current operational day', blockedUntil });
 }
 
 export function isCrClosureConflict(error: unknown) {
