@@ -260,6 +260,8 @@ interface ExistingEvent {
 
 function receiver(options: {
   autoAccept?: boolean;
+  secondConfirmation?: boolean;
+  secondDelaySeconds?: number;
   shops?: string[];
   shopResponses?: string[][];
   shopRecordResponses?: Array<Array<{
@@ -322,6 +324,7 @@ function receiver(options: {
   const rawQueries: string[] = [];
   let transactions = 0;
   let ambiguousBarrierWaits = 0;
+  const waits: number[] = [];
   let shopFindIndex = 0;
   const prisma = {
     application: {
@@ -332,6 +335,8 @@ function receiver(options: {
           appId: APP_ID,
           appSecret: encrypt(SECRET, KEY),
           orderWebhookAutoAccept: options.autoAccept,
+          orderWebhookSecondConfirmation: options.secondConfirmation ?? true,
+          orderWebhookSecondDelaySeconds: options.secondDelaySeconds ?? 10,
           country: options.finance?.country ?? Country.MX,
           orderWebhookProfitMode: options.finance?.mode ?? null,
           orderWebhookProfitValue: options.finance
@@ -483,7 +488,7 @@ function receiver(options: {
         return existing;
       },
     },
-    $queryRaw: async (query: { strings?: readonly string[] }) => {
+    $queryRaw: async (query: { strings?: readonly string[]; values?: readonly unknown[] }) => {
       const sql = query.strings?.join('?') ?? '';
       rawQueries.push(sql);
       if (!existing) return [];
@@ -527,7 +532,9 @@ function receiver(options: {
         return [{ acceptedCount: existing.acceptedCount }];
       }
       if (sql.includes('"accepted_at" <= CURRENT_TIMESTAMP')) {
-        const eligibleBefore = Date.now() - DIDI_ORDER_WEBHOOK_SECOND_ACCEPTANCE_DELAY_MS;
+        const delayMs = (options.secondDelaySeconds ?? 10) * 1000;
+        assert.equal(query.values?.at(-1), delayMs);
+        const eligibleBefore = Date.now() - delayMs;
         if (existing.status !== 'accepted'
           || existing.acceptedCount !== 1
           || Math.max(existing.confirmationCalls ?? 0, existing.acceptedCount ?? 0) >= 2
@@ -559,13 +566,12 @@ function receiver(options: {
     options.orderForwarding as never,
   );
   (value as unknown as {
-    waitForAutomaticSecondAcceptance: (deadlineAt: number) => Promise<boolean>;
-  }).waitForAutomaticSecondAcceptance = async () => {
+    waitForAutomaticSecondAcceptance: (deadlineAt: number, delayMs: number) => Promise<boolean>;
+  }).waitForAutomaticSecondAcceptance = async (_deadlineAt, delayMs) => {
+    waits.push(delayMs);
     if (!options.automaticSecond) return false;
     if (existing) {
-      existing.acceptedAt = new Date(
-        Date.now() - DIDI_ORDER_WEBHOOK_SECOND_ACCEPTANCE_DELAY_MS - 1,
-      );
+      existing.acceptedAt = new Date(Date.now() - delayMs - 1);
     }
     return true;
   };
@@ -593,6 +599,7 @@ function receiver(options: {
     inventoryFindCalls,
     rawQueries,
     transactions: () => transactions,
+    waits,
     ambiguousBarrierWaits: () => ambiguousBarrierWaits,
     currentEvent: () => existing,
   };
@@ -639,6 +646,60 @@ test('receiver gets the shop token and confirms once with the exact order ID', a
   assert.equal(subject.requestUpdates.at(-1)?.localHttpStatus, 200);
   assert.equal(subject.transactions(), 1);
   assert.equal(subject.currentEvent()?.confirmationCalls, 1);
+});
+
+test('two identical receipts send two exact copies, without repeating a disabled second confirmation', async () => {
+  const received: Buffer[] = [];
+  const published: string[] = [];
+  const subject = receiver({
+    automaticSecond: true, secondConfirmation: false,
+    orderForwarding: {
+      persist: async data => { received.push(data.rawBody); return String(received.length); },
+      publish: id => { published.push(id); },
+    },
+  });
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async input => {
+    if (String(input).endsWith('/confirm')) calls++;
+    return Response.json({ errno: 0, data: { auth_token: 'auth', refresh_token: 'refresh' } });
+  };
+  const body = payload({ shopId: REMOTE_SHOP_ID });
+  try {
+    assert.equal((await subject.value.receive(TOKEN, body)).accepted, true);
+    subject.currentEvent()!.acceptedAt = new Date(Date.now() - 60_000);
+    assert.equal((await subject.value.receive(TOKEN, body)).deduplicated, true);
+    assert.equal(calls, 1);
+    assert.deepEqual(received, [body, body]);
+    assert.deepEqual(published, ['1', '2']);
+    assert.deepEqual(subject.waits, []);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('custom delay controls both the timer and the atomic claim for a second confirmation', async () => {
+  const subject = receiver({ automaticSecond: true, secondDelaySeconds: 23 });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ errno: 0, data: { auth_token: 'auth', refresh_token: 'refresh' } });
+  try {
+    await subject.value.receive(TOKEN, payload({ shopId: REMOTE_SHOP_ID }));
+    assert.deepEqual(subject.waits, [23_000]);
+    assert.equal(subject.currentEvent()?.acceptedCount, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('a late delivery before a custom delay cannot reserve slot two', async () => {
+  const subject = receiver({ secondDelaySeconds: 60, existing: {
+    id: 'event', status: 'accepted', appShopId: APP_SHOP_ID, didiShopId: REMOTE_SHOP_ID,
+    startedAt: new Date(Date.now() - 40_000), acceptedAt: new Date(Date.now() - 30_000),
+  } });
+  const response = await subject.value.receive(TOKEN, payload({ shopId: REMOTE_SHOP_ID }));
+  assert.equal(response.deduplicated, true);
+  assert.equal(subject.shopFindCalls.length, 0);
+  assert.equal(subject.currentEvent()?.acceptedCount, 1);
 });
 
 test('one delivery automatically performs the second confirmation after the delay', async () => {
@@ -879,27 +940,57 @@ test('a valid canonical event is relayed even when local shop resolution fails',
   assert.equal(subject.eventCreates.length, 0);
 });
 
-test('invalid event types and mismatched App IDs are never persisted for relay', async () => {
-  let persistCalls = 0;
-  const subject = receiver({
-    orderForwarding: {
-      persist: async () => {
-        persistCalls += 1;
-        return 'delivery-1';
-      },
-      publish: () => undefined,
-    },
-  });
+test('unknown events are forwarded intact and cannot consume a subsequent orderNew', async () => {
+  const copies: Array<{ eventType: string; orderId: string; rawBody: Buffer }> = [];
+  const published: string[] = [];
+  const subject = receiver({ autoAccept: false, orderForwarding: {
+    persist: async input => { copies.push(input); return 'delivery-' + copies.length; },
+    publish: id => { published.push(id); },
+  } });
+  const body = payload({ type: 'orderReady' });
+  const noOrder = Buffer.from('{"type":"customEvent", "data":{}}');
+  const nested = Buffer.from('{"data":{"type":"orderNew"}}');
+  for (const raw of [body, noOrder, nested]) {
+    assert.deepEqual(await subject.value.receive(TOKEN, raw), { errno: 0, errmsg: 'ok' });
+  }
+  assert.deepEqual(copies.map(copy => copy.eventType), ['orderReady', 'customEvent', 'unknown']);
+  assert.deepEqual(copies.map(copy => copy.rawBody), [body, noOrder, nested]);
+  assert.equal(copies[0].orderId, ORDER_ID);
+  assert.equal(subject.eventCreates.length, 0);
+  assert.equal(subject.shopFindCalls.length, 0);
+  const later = await subject.value.receive(TOKEN, payload({ shopId: REMOTE_SHOP_ID }));
+  assert.equal(later.status, 'acceptance_skipped');
+  assert.equal(copies[3].eventType, 'orderNew');
+  assert.deepEqual(published, ['delivery-1', 'delivery-2', 'delivery-3', 'delivery-4']);
+});
 
-  await assert.rejects(
-    subject.value.receive(TOKEN, payload({ type: 'orderUpdate' })),
-    BadRequestException,
-  );
-  await assert.rejects(
-    subject.value.receive(TOKEN, payload({ appId: '5764607584567296013' })),
-    BadRequestException,
-  );
-  assert.equal(persistCalls, 0);
+test('malformed bodies and explicit foreign app IDs never reach a destination', async () => {
+  let calls = 0;
+  const subject = receiver({ orderForwarding: {
+    persist: async () => { calls++; return 'delivery'; }, publish: () => undefined,
+  } });
+  for (const type of ['orderNew', 'orderCancel', 'deliveryStatus', 'orderReady']) {
+    await assert.rejects(subject.value.receive(TOKEN, payload({
+      type, appId: '5764607584567296013',
+    })), BadRequestException);
+  }
+  await assert.rejects(subject.value.receive(TOKEN, Buffer.from('{invalid')), BadRequestException);
+  assert.equal(calls, 0);
+});
+
+test('a relay-only event requires durable persistence before acknowledgment', async () => {
+  let attempts = 0;
+  const subject = receiver({ orderForwarding: {
+    persist: async () => {
+      if (!attempts++) throw new Error('write failed');
+      return 'saved';
+    },
+    publish: id => assert.equal(id, 'saved'),
+  } });
+  const body = payload({ type: 'orderReady' });
+  await assert.rejects(subject.value.receive(TOKEN, body), BadGatewayException);
+  assert.deepEqual(await subject.value.receive(TOKEN, body), { errno: 0, errmsg: 'ok' });
+  assert.equal(subject.eventCreates.length, 0);
 });
 
 test('a relay persistence failure never changes successful DiDi confirmation', async () => {
@@ -2006,7 +2097,7 @@ test('receiver refuses app mismatch and ambiguous shop resolution before remote 
   assert.equal(fetches, 0);
 });
 
-test('non-orderNew deliveries are rejected before any request/event persistence and do not consume the order', async () => {
+test('without forwarding, unsupported events are rejected and do not consume the order', async () => {
   const subject = receiver();
   for (const body of [
     payload({ type: 'orderUpdate' }),
@@ -2484,4 +2575,25 @@ test('administrator changes only auto-accept while retaining the webhook URL and
   const reenabled = await subject.value.updateOrderWebhookSettings(APPLICATION_ID, { autoAccept: true });
   assert.equal(reenabled.autoAccept, true);
   await assert.rejects(subject.value.updateOrderWebhookSettings(APPLICATION_ID, { autoAccept: 'false' as unknown as boolean }), BadRequestException);
+});
+
+test('second confirmation settings are scoped to the application and survive older updates', async () => {
+  const subject = adminService();
+  const initial = await subject.value.getOrderWebhook(APPLICATION_ID);
+  assert.equal(initial.secondConfirmation, true);
+  assert.equal(initial.secondDelaySeconds, 10);
+  const saved = await subject.value.updateOrderWebhookSettings(APPLICATION_ID, {
+    autoAccept: true, secondConfirmation: false, secondDelaySeconds: 42,
+  });
+  assert.equal(saved.autoAccept, true);
+  assert.equal(saved.secondConfirmation, false);
+  assert.equal(saved.secondDelaySeconds, 42);
+  const legacy = await subject.value.updateOrderWebhookSettings(APPLICATION_ID, { autoAccept: false });
+  assert.equal(legacy.secondConfirmation, false);
+  assert.equal(legacy.secondDelaySeconds, 42);
+  for (const seconds of [0, -1, 1.3, 121, NaN]) {
+    await assert.rejects(subject.value.updateOrderWebhookSettings(APPLICATION_ID, {
+      autoAccept: true, secondDelaySeconds: seconds,
+    }), BadRequestException);
+  }
 });

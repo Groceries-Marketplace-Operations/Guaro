@@ -1,7 +1,6 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Prisma } from '@prisma/client';
 import { Queue } from 'bullmq';
 import { encrypt } from '../common/crypto.util';
 import { PrismaService } from '../prisma/prisma.service';
@@ -10,9 +9,9 @@ export const DIDI_ORDER_FORWARDING_QUEUE = 'didi-order-forwarding';
 
 export interface EnqueueDidiOrderForwardingInput {
   applicationId: string;
-  requestId: string;
+  requestId?: string;
   orderId: string;
-  eventType: 'orderNew';
+  eventType: string;
   rawBody: Buffer;
 }
 
@@ -45,7 +44,6 @@ export class DidiOrderForwardingService implements OnModuleInit, OnModuleDestroy
   }
 
   async persist(input: EnqueueDidiOrderForwardingInput): Promise<string | null> {
-    if (input.eventType !== 'orderNew') return null;
     const target = await this.prisma.didiOrderWebhookForwardTarget.findUnique({
       where: { applicationId: input.applicationId },
       select: {
@@ -58,26 +56,20 @@ export class DidiOrderForwardingService implements OnModuleInit, OnModuleDestroy
     });
     if (!target?.enabled) return null;
 
-    let delivery: { id: string };
-    try {
-      delivery = await this.prisma.didiOrderWebhookForwardDelivery.create({
-        data: {
-          targetId: target.id,
-          orderId: input.orderId,
-          eventType: input.eventType,
-          targetRevision: target.revision,
-          urlEncrypted: target.urlEncrypted,
-          hostname: target.hostname,
-          payloadEncrypted: encrypt(input.rawBody.toString('base64'), this.encryptionKey),
-        },
-        select: { id: true },
-      });
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        return null;
-      }
-      throw error;
-    }
+    // Two identical receptions are separate deliveries. A retry of one
+    // delivery still uses its original id, payload and target revision.
+    const delivery = await this.prisma.didiOrderWebhookForwardDelivery.create({
+      data: {
+        targetId: target.id,
+        orderId: input.orderId,
+        eventType: input.eventType,
+        targetRevision: target.revision,
+        urlEncrypted: target.urlEncrypted,
+        hostname: target.hostname,
+        payloadEncrypted: encrypt(input.rawBody.toString('base64'), this.encryptionKey),
+      },
+      select: { id: true },
+    });
 
     return delivery.id;
   }
@@ -152,7 +144,7 @@ export class DidiOrderForwardingService implements OnModuleInit, OnModuleDestroy
       }
     }
     await this.queue.add(
-      'forward-order-new',
+      'forward-order-event',
       { deliveryId },
       {
         jobId: deliveryId,

@@ -2,7 +2,6 @@ import { strict as assert } from 'node:assert';
 import { createServer } from 'node:http';
 import { AddressInfo } from 'node:net';
 import { test } from 'node:test';
-import { Prisma } from '@prisma/client';
 import { ApplicationsService } from '../src/applications/applications.service';
 import { decrypt, encrypt } from '../src/common/crypto.util';
 import { DidiOrderForwardingProcessor } from '../src/didi-order-webhooks/didi-order-forwarding.processor';
@@ -56,14 +55,8 @@ test('enqueue stores the exact body encrypted and puts only the delivery id in R
     didiOrderWebhookForwardDelivery: {
       create: async (input: { data: Record<string, unknown> }) => {
         createCalls += 1;
-        if (createCalls > 1) {
-          throw new Prisma.PrismaClientKnownRequestError('duplicate delivery', {
-            code: 'P2002',
-            clientVersion: '5.19.1',
-          });
-        }
         createData = input.data;
-        return { id: 'delivery-1' };
+        return { id: 'delivery-' + createCalls };
       },
       updateMany: async () => ({ count: 0 }),
     },
@@ -101,9 +94,11 @@ test('enqueue stores the exact body encrypted and puts only the delivery id in R
     rawBody,
   });
 
-  assert.equal(duplicateId, null);
-  assert.equal(queueCalls, 1);
-  assert.deepEqual(queuedData, { deliveryId: 'delivery-1' });
+  assert.equal(duplicateId, 'delivery-2');
+  subject.publish(duplicateId!);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(queueCalls, 2);
+  assert.deepEqual(queuedData, { deliveryId: 'delivery-2' });
   assert.equal(Object.keys(queuedData ?? {}).length, 1);
   assert.equal(queueOptions?.attempts, 3);
   assert.deepEqual(queueOptions?.backoff, { type: 'exponential', delay: 5_000 });
@@ -341,67 +336,69 @@ test('application webhook config returns forwarding state and retains its URL wh
   assert.equal(getTarget()?.revision, 2);
 });
 
-test('processor posts the exact body with delivery headers and purges it after success', async () => {
-  const rawBody = Buffer.from('{\n  "type": "orderNew",\n  "order": 9007199254740993\n}\n', 'utf8');
-  let receivedBody = Buffer.alloc(0);
-  let receivedHeaders: Record<string, string | string[] | undefined> = {};
-  const server = createServer((request, response) => {
-    const chunks: Buffer[] = [];
-    request.on('data', chunk => chunks.push(Buffer.from(chunk)));
-    request.on('end', () => {
-      receivedBody = Buffer.concat(chunks);
-      receivedHeaders = request.headers;
-      response.writeHead(204);
-      response.end();
+for (const eventType of ['orderNew', 'deliveryStatus', 'orderCancel', 'orderReady', 'custom.event']) {
+  test(`processor sends the exact ${eventType} bytes and header, then purges the body`, async () => {
+    const rawBody = Buffer.from(`{\n  "type": "${eventType}",\n  "order": 9223372036854775807\n}\n`);
+    let receivedBody = Buffer.alloc(0);
+    let receivedHeaders: Record<string, string | string[] | undefined> = {};
+    const server = createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on('data', chunk => chunks.push(Buffer.from(chunk)));
+      request.on('end', () => {
+        receivedBody = Buffer.concat(chunks);
+        receivedHeaders = request.headers;
+        response.writeHead(204);
+        response.end();
+      });
     });
-  });
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  const port = (server.address() as AddressInfo).port;
-  const updates: Array<Record<string, unknown>> = [];
-  const prisma = {
-    didiOrderWebhookForwardDelivery: {
-      findUnique: async () => ({
-        id: 'delivery-1',
-        status: 'queued',
-        eventType: 'orderNew',
-        targetRevision: 1,
-        urlEncrypted: encrypt(`http://127.0.0.1:${port}/orders?source=guaro`, KEY),
-        hostname: '127.0.0.1',
-        payloadEncrypted: encrypt(rawBody.toString('base64'), KEY),
-        startedAt: null,
-        target: {
-          enabled: true,
-          revision: 1,
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as AddressInfo).port;
+    const updates: Array<Record<string, unknown>> = [];
+    const prisma = {
+      didiOrderWebhookForwardDelivery: {
+        findUnique: async () => ({
+          id: 'delivery-1',
+          status: 'queued',
+          eventType,
+          targetRevision: 1,
+          urlEncrypted: encrypt(`http://127.0.0.1:${port}/orders?source=guaro`, KEY),
+          hostname: '127.0.0.1',
+          payloadEncrypted: encrypt(rawBody.toString('base64'), KEY),
+          startedAt: null,
+          target: {
+            enabled: true,
+            revision: 1,
+          },
+        }),
+        update: async (input: { data: Record<string, unknown> }) => {
+          updates.push(input.data);
+          return input.data;
         },
-      }),
-      update: async (input: { data: Record<string, unknown> }) => {
-        updates.push(input.data);
-        return input.data;
       },
-    },
-  };
-  const config = {
-    getOrThrow: () => KEY,
-    get: () => 'test',
-  };
-  const subject = new DidiOrderForwardingProcessor(prisma as never, config as never);
+    };
+    const config = {
+      getOrThrow: () => KEY,
+      get: () => 'test',
+    };
+    const subject = new DidiOrderForwardingProcessor(prisma as never, config as never);
 
-  try {
-    await subject.process({
-      data: { deliveryId: 'delivery-1' },
-      attemptsMade: 0,
-      opts: { attempts: 3 },
-    } as never);
-  } finally {
-    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-  }
+    try {
+      await subject.process({
+        data: { deliveryId: 'delivery-1' },
+        attemptsMade: 0,
+        opts: { attempts: 3 },
+      } as never);
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
 
-  assert.deepEqual(receivedBody, rawBody);
-  assert.equal(receivedHeaders['content-type'], 'application/json');
-  assert.equal(receivedHeaders['x-guaro-delivery-id'], 'delivery-1');
-  assert.equal(receivedHeaders['x-guaro-event'], 'orderNew');
-  assert.equal(updates[0]?.status, 'processing');
-  assert.equal(updates[1]?.status, 'delivered');
-  assert.equal(updates[1]?.payloadEncrypted, null);
-  assert.equal(updates[1]?.httpStatus, 204);
-});
+    assert.deepEqual(receivedBody, rawBody);
+    assert.equal(receivedHeaders['content-type'], 'application/json');
+    assert.equal(receivedHeaders['x-guaro-delivery-id'], 'delivery-1');
+    assert.equal(receivedHeaders['x-guaro-event'], eventType);
+    assert.equal(updates[0]?.status, 'processing');
+    assert.equal(updates[1]?.status, 'delivered');
+    assert.equal(updates[1]?.payloadEncrypted, null);
+    assert.equal(updates[1]?.httpStatus, 204);
+  });
+}
