@@ -5,7 +5,8 @@ import Topbar from '../../components/layout/Topbar';
 import ValidationAssistant from '../../components/tasks/ValidationAssistant';
 import SearchableSelect from '../../components/ui/SearchableSelect';
 import { taskTypesApi, brandsApi, tasksApi, appConfigApi } from '../../api';
-import { useT } from '../../i18n';
+import { useT, useLang } from '../../i18n';
+import { hoursLabel } from './hours-ui';
 import type { TaskType, FormField, Brand, Shop, FileValidationResult } from '../../types';
 import { downloadTaskTemplate } from '../../utils/downloadTaskTemplate';
 import './new-task.css';
@@ -452,6 +453,7 @@ export default function NewTaskPage() {
   const [targetShopIds, setTargetShopIds] = useState<string[]>([]);
   const [downloadingCommercialTemplate, setDownloadingCommercialTemplate] = useState(false);
 
+  const {lang}=useLang();
   const { data: taskTypesResult } = useQuery<{ data: TaskType[] }>({
     queryKey: ['task-types', { page: 1, limit: 200 }],
     queryFn: () => taskTypesApi.catalog({ page: 1, limit: 200 }).then(r => r.data as { data: TaskType[] }),
@@ -541,11 +543,12 @@ export default function NewTaskPage() {
     if (!query) return bySection;
     return bySection.map(section => ({
       ...section,
-      types: section.types.filter(tt => normalize(`${section.sectionName} ${tt.name} ${tt.description ?? ''}`).includes(query)),
+      types: section.types.filter(tt => normalize(`${section.sectionName} ${tt.name} ${tt.description ?? ''} ${tt.name==='🧪 Business Hours Update' ? hoursLabel(tt.name,lang) : ''}`).includes(query)),
     })).filter(section => section.types.length > 0);
-  }, [bySection, typeSearch]);
+  }, [bySection, typeSearch, lang]);
 
-  const selectedTypeLabel = taskTypes.find(type => type.id === selectedTTId)?.name;
+  const originalTypeLabel = taskTypes.find(type => type.id === selectedTTId)?.name;
+  const selectedTypeLabel = originalTypeLabel==='🧪 Business Hours Update' ? hoursLabel(originalTypeLabel,lang) : originalTypeLabel;
 
   const pickTaskType = (tt: TaskType) => {
     setSelectedTTId(tt.id);
@@ -1030,14 +1033,16 @@ export default function NewTaskPage() {
 
                 {!collapsed && types.map(tt => {
                   const isActive = selectedTTId === tt.id;
-                  const description = tt.description?.trim();
+                  const pilot=tt.name==='🧪 Business Hours Update';
+                  const displayName=pilot ? hoursLabel(tt.name,lang) : tt.name;
+                  const description=pilot ? hoursLabel(tt.description?.trim()??'',lang) : tt.description?.trim();
                   return (
                     <button key={tt.id} type="button" onClick={() => pickTaskType(tt)}
                       className={`new-task-type-option ${isActive ? 'is-active' : ''}`}
-                      aria-pressed={isActive} title={description && description !== tt.name ? description : tt.name}
+                      aria-pressed={isActive} title={description && description !== displayName ? description : displayName}
                     >
-                      <span className="new-task-type-name">{tt.name}</span>
-                      {description && description !== tt.name &&
+                      <span className="new-task-type-name">{displayName}</span>
+                      {description && description !== displayName &&
                         <span className="new-task-type-description">{description}</span>}
                     </button>
                   );

@@ -104,10 +104,15 @@ export class HoursReviewService implements OnModuleInit, OnModuleDestroy {
   }
 
   async download(id:string,typeId:string,user:JwtUser) {
-    const meta = await this.allowed(id,typeId,user);
+    if (!archiveId.test(id) || this.expireAt(id)<=Date.now()) throw missing();
+    const files = await this.entries();
+    const index = files.find(entry=>entry.isFile() && entry.name==='.'+id+'.meta');
+    const body = files.find(entry=>entry.isFile() && entry.name==='.'+id+'.bin');
+    if (!index || !body) throw missing();
+    const meta = await this.allowed(index.name.slice(1,-5),typeId,user);
     if (!meta) throw missing();
     try {
-      const data = await readFile(join(this.dir,'.'+id+'.bin'));
+      const data = await readFile(join(this.dir,body.name));
       const cipher = createDecipheriv('aes-256-gcm',Buffer.from(this.key,'hex'),data.subarray(0,12));
       cipher.setAAD(Buffer.from(id));
       cipher.setAuthTag(data.subarray(-16));

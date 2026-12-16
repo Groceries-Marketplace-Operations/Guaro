@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import * as ExcelJS from 'exceljs';
-import { mkdtemp, readdir, rm, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { calendarDate, expandPeriods, groupHours, HoursRow, normalizeHours, readHours, resolveBrands } from '../src/tasks/special-hours';
@@ -340,7 +340,11 @@ test('review copy is encrypted, access-controlled and expires at 24h independent
 });
 
 test('weekly and single-brand special hours preserve the original only after a valid upload',async()=>{
+  const cwd=process.cwd();
   const folder=await mkdtemp(join(tmpdir(),'review-upload-'));
+  const filename='552b8727-3fc8-4451-a956-6ad88359b352.xlsx';
+  await mkdir(join(folder,'uploads','temp'),{recursive:true});
+  process.chdir(folder);
   try {
     for(const weekly of [true,false]) {
       const workbook=new ExcelJS.Workbook(),sheet=workbook.addWorksheet('Sheet1');
@@ -348,7 +352,7 @@ test('weekly and single-brand special hours preserve the original only after a v
       const hours='08:00-13:00,15:00-20:00';
       sheet.addRow(weekly?[shops[0].shopId,...Array(7).fill(hours)]:[shops[0].shopId,mid,hours]);
       const bytes=Buffer.from(await workbook.xlsx.writeBuffer());
-      const path=join(folder,'source.xlsx');
+      const path=join(folder,'uploads','temp',filename);
       await writeFile(path,bytes);
       const name=weekly?'schedule_update_permanent':'schedule_update_dates';
       const task={active:true,formFields:[{id:'field',tipo:'file'}],stepDefinitions:[{handler:{name}}]};
@@ -358,7 +362,7 @@ test('weekly and single-brand special hours preserve the original only after a v
         {save:async(_type:string,_user:unknown,kind:string,_name:string,data:Buffer)=>{
           assert.equal(kind,weekly?'Weekly':'Single brand');saved.push(data);
         }} as never);
-      const file={path,filename:'source.xlsx',originalname:'Schedule.xlsx'} as Express.Multer.File;
+      const file={path,filename,originalname:'Schedule.xlsx'} as Express.Multer.File;
       const user={id:'creator',email:'creator@example.test'} as never;
       const accepted=await validation.validateUpload('type','field',file,user);
       assert.ok(accepted.canProceed,accepted.summary);
@@ -368,7 +372,7 @@ test('weekly and single-brand special hours preserve the original only after a v
       assert.equal((await validation.validateUpload('type','field',file,user)).canProceed,false);
       assert.equal(saved.length,1);
     }
-  } finally {await rm(folder,{recursive:true,force:true});}
+  } finally {process.chdir(cwd);await rm(folder,{recursive:true,force:true});}
 });
 
 test('merchant template keeps its dropdown, IDs, dates and accepts the same changes as the standard workbook',async()=>{

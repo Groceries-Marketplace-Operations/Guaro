@@ -1,17 +1,20 @@
 import { useMemo, useState } from 'react';
-import guide from './special-hours-examples.json';
+import { hoursGuide } from './hours-guide';
+import { useHoursUi } from './hours-ui';
 
 export type WeeklyCell = {hours:string; source:'brand'|'shop'|'exception';sourceRow:number};
 type Brand = {brand:string;brandId:string;country:string;shops:{shopId:string;name:string|null;week?:WeeklyCell[]}[]};
 const PAGE=40;
 
-function timeLabel(value:string) {
-  if (value.toLowerCase()==='closed') return <span className="closed">Closed</span>;
-  if (value==='00:00-24:00' || value==='Open 24 hours') return <span className="weekly-all-day">Open 24 hours</span>;
+function timeLabel(value:string,t:(key:string)=>string) {
+  if (value.toLowerCase()==='closed') return <span className="closed">{t('Closed')}</span>;
+  if (value==='00:00-24:00' || value==='Open 24 hours') return <span className="weekly-all-day">{t('Open 24 hours')}</span>;
   return value.split(',').map(shift=><div key={shift}>{shift}</div>);
 }
 
 export function WeeklyReview({groups,merchant}:{groups:Brand[];merchant:boolean}) {
+  const {t,locale,lang}=useHoursUi();
+  const guide=hoursGuide(lang);
   const [filter,setFilter]=useState('');
   const [weekday,setWeekday]=useState(-1);
   const [closed,setClosed]=useState(false);
@@ -37,39 +40,39 @@ export function WeeklyReview({groups,merchant}:{groups:Brand[];merchant:boolean}
   },[stores]);
   return <>
     <div className="hours-metrics">
-      {[['Brands',groups.length],['Stores',stores.length],['Days with breaks',totals.split],['Closed days',totals.closedDays],['Store exceptions',totals.special]].map(([label,count])=>
-        <span key={label}>{label}<strong>{count.toLocaleString('en-US')}</strong></span>)}
+      {[[t('Brands'),groups.length],[t('Stores'),stores.length],[t('Days with breaks'),totals.split],[t('Closed days'),totals.closedDays],[t('Store exceptions'),totals.special]].map(([label,count])=>
+        <span key={label}>{label}<strong>{count.toLocaleString(locale)}</strong></span>)}
     </div>
-    <p>Review each store before confirming. {totals.special>0 && 'Highlighted days replace brand hours. '}
+    <p>{t('Review each store before confirming.')} {totals.special>0 && t('Highlighted days replace brand hours.')}
     </p>
     <div className="hours-tools">
-      <input type="search" className="form-input" aria-label="Search changes" placeholder="Search by store, brand or ID" value={filter} onChange={e=>{setFilter(e.target.value);setPage(0);}}/>
-      <select className="form-input" aria-label="Weekday" value={weekday} onChange={e=>{setWeekday(Number(e.target.value));setPage(0);}}>
-        <option value={-1}>Full week</option>{guide.days.map((label,i)=><option value={i} key={label}>{label}</option>)}
+      <input type="search" className="form-input" aria-label={t('Search changes')} placeholder={t('Search by store, brand or ID')} value={filter} onChange={e=>{setFilter(e.target.value);setPage(0);}}/>
+      <select className="form-input" aria-label={t('Weekday')} value={weekday} onChange={e=>{setWeekday(Number(e.target.value));setPage(0);}}>
+        <option value={-1}>{t('Full week')}</option>{guide.days.map((label,i)=><option value={i} key={label}>{label}</option>)}
       </select>
-      <label><input type="checkbox" checked={closed} onChange={e=>{setClosed(e.target.checked);setPage(0);}}/> Closures only</label>
-      {!merchant && <label><input type="checkbox" checked={exceptions} onChange={e=>{setExceptions(e.target.checked);setPage(0);}}/> Exceptions only</label>}
+      <label><input type="checkbox" checked={closed} onChange={e=>{setClosed(e.target.checked);setPage(0);}}/> {t('Closures only')}</label>
+      {!merchant && <label><input type="checkbox" checked={exceptions} onChange={e=>{setExceptions(e.target.checked);setPage(0);}}/> {t('Exceptions only')}</label>}
     </div>
-    <div className="hours-table weekly-table weekly-preview"><table aria-label="Weekly changes">
-      <thead><tr><th>Store / Brand</th>{days.map(d=><th key={d.i}>{d.label}</th>)}</tr></thead>
+    <div className="hours-table weekly-table weekly-preview"><table aria-label={t('Weekly changes')}>
+      <thead><tr><th>{t('Store / Brand')}</th>{days.map(d=><th key={d.i}>{d.label}</th>)}</tr></thead>
       <tbody>{visible.slice(page*PAGE,(page+1)*PAGE).map(shop=>
         <tr key={shop.shopId}>
-          <td><b>{shop.name || '—'}</b><small>{shop.shopId}</small><small title={'Brand ID '+shop.brandId}>{shop.brand} ({shop.country})</small></td>
+          <td><b>{shop.name || '—'}</b><small>{shop.shopId}</small><small title={t('Brand ID')+' '+shop.brandId}>{shop.brand} ({shop.country})</small></td>
           {days.map(({i})=>{
             const day=shop.week[i];
             return <td key={i} className={day.source==='exception'?'weekly-exception':''}>
-              {timeLabel(day.hours)}
-              <small title={{brand:'Brand',shop:'Store',exception:'Store exception'}[day.source]}>{day.source==='exception'?'Override':'Row'} {day.sourceRow}</small>
+              {timeLabel(day.hours,t)}
+              <small title={{brand:t('Brand'),shop:t('Store'),exception:t('Store exception')}[day.source]}>{day.source==='exception'?t('Override'):t('Row')} {day.sourceRow}</small>
             </td>;
           })}
         </tr>)}
-        {!visible.length && <tr><td colSpan={days.length+1}>No matching stores</td></tr>}
+        {!visible.length && <tr><td colSpan={days.length+1}>{t('No matching stores')}</td></tr>}
       </tbody>
     </table></div>
     {visible.length>PAGE && <div className="hours-pager">
-      <button type="button" className="btn btn-ghost" disabled={!page} onClick={()=>setPage(page-1)}>Previous</button>
-      {page+1} of {Math.ceil(visible.length/PAGE)}
-      <button type="button" className="btn btn-ghost" disabled={(page+1)*PAGE>=visible.length} onClick={()=>setPage(page+1)}>Next</button>
+      <button type="button" className="btn btn-ghost" disabled={!page} onClick={()=>setPage(page-1)}>{t('Previous')}</button>
+      {t('Page {n} of {total}',{n:page+1,total:Math.ceil(visible.length/PAGE)})}
+      <button type="button" className="btn btn-ghost" disabled={(page+1)*PAGE>=visible.length} onClick={()=>setPage(page+1)}>{t('Next')}</button>
     </div>}
   </>;
 }

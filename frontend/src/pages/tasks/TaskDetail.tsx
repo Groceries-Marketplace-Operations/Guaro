@@ -6,7 +6,8 @@ import Modal from '../../components/ui/Modal';
 import StatusBadge from '../../components/ui/StatusBadge';
 import { tasksApi } from '../../api';
 import { useAuth } from '../../auth/AuthContext';
-import { useT } from '../../i18n';
+import { useT, useLang } from '../../i18n';
+import { hoursLabel } from './hours-ui';
 import type { Task, StepInstance, StepStatus, FormValue, Account } from '../../types';
 import TaskNote from '../../components/tasks/TaskNote';
 import TaskPriorityBadge from '../../components/tasks/TaskPriorityBadge';
@@ -189,6 +190,8 @@ export default function TaskDetail() {
   const qc = useQueryClient();
   const { account } = useAuth();
   const t = useT();
+  const {lang}=useLang();
+  const typeLabel=(value:string)=>value==='🧪 Business Hours Update'||value==='Update business hours'?hoursLabel(value,lang):value;
   const roles = account?.roles ?? [];
   const canActOnStep = roles.some(r => r === 'bpo' || r === 'admin' || r === 'super_admin');
 
@@ -564,11 +567,11 @@ export default function TaskDetail() {
 
   return (
     <>
-      <Topbar breadcrumb={[{ label: t('nav.tasks'), href: taskListHref }, { label: `${task.taskType?.name ?? 'Task'} — ${task.brand?.brandName ?? ''}` }]} />
+      <Topbar breadcrumb={[{ label: t('nav.tasks'), href: taskListHref }, { label: `${typeLabel(task.taskType?.name ?? 'Task')} — ${task.brand?.brandName ?? ''}` }]} />
       <main className="main-content">
         <div className="page-header">
           <div className="page-header-info">
-            <h1>{task.taskType?.name}</h1>
+            <h1>{typeLabel(task.taskType?.name ?? '')}</h1>
             <p>{task.brand?.brandName} · {task.brand?.country}</p>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -594,7 +597,7 @@ export default function TaskDetail() {
                 return (
                   <div key={s.id} className={`pipe-step ${pipeClass(s.status, isActive)}`}>
                     <div className="pipe-dot">{s.status === 'done' ? '✓' : s.status === 'failed' ? '✗' : i + 1}</div>
-                    <div className="pipe-label">{s.stepDefinition?.name ?? `Step ${i+1}`}</div>
+                    <div className="pipe-label">{typeLabel(s.stepDefinition?.name ?? `Step ${i+1}`)}</div>
                   </div>
                 );
               })}
@@ -622,7 +625,7 @@ export default function TaskDetail() {
                 {steps.map((s, i) => (
                   <tr key={s.id} className={s.status === 'in_progress' ? 'task-step-row--active' : undefined}>
                     <td><span className="task-step-index">{i + 1}</span></td>
-                    <td className="task-step-name">{s.stepDefinition?.name ?? '—'}</td>
+                    <td className="task-step-name">{typeLabel(s.stepDefinition?.name ?? '—')}</td>
                     <td className="text-muted text-sm">{s.stepDefinition?.executionType?.replace('_', ' ') ?? '—'}</td>
                     <td>{s.assignedTo?.name ?? <span className="text-muted">—</span>}</td>
                     <td><StatusBadge status={s.status} /></td>

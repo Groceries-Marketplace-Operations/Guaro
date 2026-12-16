@@ -3,7 +3,7 @@ import { FormFieldTipo } from '@prisma/client';
 import { HoursReviewService } from './special-hours-review.service';
 import * as ExcelJS from 'exceljs';
 import { readFile, unlink } from 'fs/promises';
-import { extname } from 'path';
+import { basename, extname, join } from 'path';
 import { inflateSync } from 'zlib';
 import { JwtUser } from '../auth/types/jwt-user.interface';
 import { PrismaService } from '../prisma/prisma.service';
@@ -568,11 +568,17 @@ export class TaskValidationService {
     }
 
     if (handlerName === 'schedule_update_dates' || handlerName === 'schedule_update_permanent') {
+      // Only review files issued by this server's disk upload interceptor.
+      const name=basename(file.filename);
+      const source=join(process.cwd(),'uploads','temp',name);
+      if (source!==file.path || !/^[0-9a-f-]{36}\.xlsx$/i.test(name)) {
+        throw new BadRequestException('Invalid schedule upload.');
+      }
       try {
         await this.hoursReview.save(taskTypeId, user, handlerName === 'schedule_update_dates' ? 'Single brand' : 'Weekly',
-          file.originalname, await readFile(file.path));
+          file.originalname, await readFile(source));
       } catch (error) {
-        await unlink(file.path).catch(() => undefined);
+        await unlink(source).catch(() => undefined);
         throw error;
       }
     }
