@@ -413,6 +413,7 @@ model Account {
   createdBrands                              Brand[]                              @relation("BrandCreador")
   createdShops                               Shop[]                               @relation("ShopCreador")
   createdApps                                Application[]                        @relation("AppCreador")
+  catalogHealthCredentials                   CatalogHealthCredential[]
   createdApplicationShopInventories          ApplicationShopInventory[]           @relation("ApplicationShopInventoryCreator")
   requestedApplicationShopInventories        ApplicationShopInventory[]           @relation("ApplicationShopInventoryRequester")
   createdSftpApps                            SftpApplication[]                    @relation("SftpAppCreator")
@@ -1610,6 +1611,17 @@ model AppConfigOption {
   @@unique([category, value])
   @@index([category])
   @@map("app_config_option")
+}
+
+// Never expose this via the general app-config endpoints.
+model CatalogHealthCredential {
+  id           Int      @id @default(1)
+  encryptedKey String   @map("encrypted_key")
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
+  updatedById  String?  @map("updated_by_id") @db.Uuid
+  updatedBy    Account? @relation(fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@map("catalog_health_credential")
 }
 
 // -------------------- Integrations: Auto Open Stores -------------------------

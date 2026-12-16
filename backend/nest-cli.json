@@ -4,6 +4,6 @@
   "sourceRoot": "src",
   "compilerOptions": {
     "deleteOutDir": true,
-    "assets": ["tasks/templates/business-hours.xlsx"]
+    "assets": ["tasks/templates/business-hours.xlsx", "catalog/health/reglas.md"]
   }
 }

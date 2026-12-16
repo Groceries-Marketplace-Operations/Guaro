@@ -1,4 +1,6 @@
 import { BrowserRouter, Navigate, Routes, Route } from 'react-router-dom';
+import { Suspense } from 'react';
+import { CatalogHealthPage } from './pages/catalog-health/enabled';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider } from './auth/AuthContext';
 import { LangProvider } from './i18n';
@@ -91,6 +93,11 @@ export default function App() {
             <Route path="/" element={<PrivateRoute><AppLayout /></PrivateRoute>}>
               <Route index element={<HomeRoute />} />
               <Route path="brands" element={protectedPage('brands.view', <BrandsList />)} />
+              {CatalogHealthPage && <Route path="catalog/health" element={protectedPage('brands.view',
+                <Suspense fallback={<main className="main-content" role="status">Cargando catálogo…</main>}>
+                  <CatalogHealthPage />
+                </Suspense>
+              )} />}
               <Route path="brands/:id" element={protectedPage('brands.view', <BrandDetail />)} />
               <Route path="shops" element={protectedPage('brands.view', <ShopsList />)} />
               <Route path="tasks" element={protectedPage('tasks.view', <TasksList />)} />
