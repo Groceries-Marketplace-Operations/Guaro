@@ -5,6 +5,7 @@ import { useT } from '../../i18n';
 import { hasAnyPermission, hasPermission, sftpProcessingReadPermissions } from '../../auth/permissions';
 import { useStoreOnboardingFeature } from '../../pages/integrations/useStoreOnboardingFeature';
 import { useSidebar } from './SidebarContext';
+import { catalogHealthEnabled } from '../../pages/catalog-health/enabled';
 
 const IconGrid = () => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -161,6 +162,12 @@ export default function Sidebar() {
         <div className="sidebar-section-label">{t('nav.catalog')}</div>
         {can('brands.view') && <NavLink to="/brands" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
           <IconTag /> {t('nav.brands')}
+        </NavLink>}
+        {catalogHealthEnabled && can('brands.view') && <NavLink to="/catalog/health" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round">
+            <path d="m3 7 9-4 9 4-9 4zM3 7v10l9 4 3-1.3M12 11v10M21 7v4m-6 4 2 2 5-5"/>
+          </svg>
+          {t('nav.catalogHealth')}
         </NavLink>}
         {canSftpProcessing && <NavLink to="/integrations/sftp-processing" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
           <IconLayers /> {t('nav.sftpProcessing')}

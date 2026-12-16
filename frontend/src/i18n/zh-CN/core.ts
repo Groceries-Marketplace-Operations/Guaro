@@ -62,6 +62,7 @@ export const zhCNCore: Record<string, string> = {
   'nav.overview': '概览',
   'nav.dashboard': '仪表板',
   'nav.catalog': '目录',
+  'nav.catalogHealth': '目录健康检查',
   'nav.brands': '品牌',
   'nav.sftpProcessing': 'SFTP 处理',
   'nav.tasks': '任务',
