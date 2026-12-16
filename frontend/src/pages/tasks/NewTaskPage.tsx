@@ -5,10 +5,12 @@ import Topbar from '../../components/layout/Topbar';
 import ValidationAssistant from '../../components/tasks/ValidationAssistant';
 import SearchableSelect from '../../components/ui/SearchableSelect';
 import { taskTypesApi, brandsApi, tasksApi, appConfigApi } from '../../api';
-import { useT } from '../../i18n';
+import { useT, useLang } from '../../i18n';
+import { hoursLabel } from './hours-ui';
 import type { TaskType, FormField, Brand, Shop, FileValidationResult } from '../../types';
 import { downloadTaskTemplate } from '../../utils/downloadTaskTemplate';
 import './new-task.css';
+import SpecialHours, { HoursGuides } from './SpecialHours';
 
 type ApiError = { response?: { data?: { message?: string | string[] } } };
 function errMsg(ex: unknown) {
@@ -451,6 +453,7 @@ export default function NewTaskPage() {
   const [targetShopIds, setTargetShopIds] = useState<string[]>([]);
   const [downloadingCommercialTemplate, setDownloadingCommercialTemplate] = useState(false);
 
+  const {lang}=useLang();
   const { data: taskTypesResult } = useQuery<{ data: TaskType[] }>({
     queryKey: ['task-types', { page: 1, limit: 200 }],
     queryFn: () => taskTypesApi.catalog({ page: 1, limit: 200 }).then(r => r.data as { data: TaskType[] }),
@@ -540,11 +543,12 @@ export default function NewTaskPage() {
     if (!query) return bySection;
     return bySection.map(section => ({
       ...section,
-      types: section.types.filter(tt => normalize(`${section.sectionName} ${tt.name} ${tt.description ?? ''}`).includes(query)),
+      types: section.types.filter(tt => normalize(`${section.sectionName} ${tt.name} ${tt.description ?? ''} ${tt.name==='🧪 Business Hours Update' ? hoursLabel(tt.name,lang) : ''}`).includes(query)),
     })).filter(section => section.types.length > 0);
-  }, [bySection, typeSearch]);
+  }, [bySection, typeSearch, lang]);
 
-  const selectedTypeLabel = taskTypes.find(type => type.id === selectedTTId)?.name;
+  const originalTypeLabel = taskTypes.find(type => type.id === selectedTTId)?.name;
+  const selectedTypeLabel = originalTypeLabel==='🧪 Business Hours Update' ? hoursLabel(originalTypeLabel,lang) : originalTypeLabel;
 
   const pickTaskType = (tt: TaskType) => {
     setSelectedTTId(tt.id);
@@ -983,6 +987,8 @@ export default function NewTaskPage() {
   }).map(f => f.label);
   const fileFields = fields.filter(f => f.tipo === 'file');
   const validFiles = fileFields.filter(f => !!(formValues[f.id] as FileFieldValue | undefined)?.tempPath).length;
+  const hoursHandler = selectedTT?.stepDefinitions?.length===1 ? selectedTT.stepDefinitions[0].handler?.name : undefined;
+  const supportsBulkHours = hoursHandler==='schedule_update_business_hours';
 
   return (
     <>
@@ -1027,14 +1033,16 @@ export default function NewTaskPage() {
 
                 {!collapsed && types.map(tt => {
                   const isActive = selectedTTId === tt.id;
-                  const description = tt.description?.trim();
+                  const pilot=tt.name==='🧪 Business Hours Update';
+                  const displayName=pilot ? hoursLabel(tt.name,lang) : tt.name;
+                  const description=pilot ? hoursLabel(tt.description?.trim()??'',lang) : tt.description?.trim();
                   return (
                     <button key={tt.id} type="button" onClick={() => pickTaskType(tt)}
                       className={`new-task-type-option ${isActive ? 'is-active' : ''}`}
-                      aria-pressed={isActive} title={description && description !== tt.name ? description : tt.name}
+                      aria-pressed={isActive} title={description && description !== displayName ? description : displayName}
                     >
-                      <span className="new-task-type-name">{tt.name}</span>
-                      {description && description !== tt.name &&
+                      <span className="new-task-type-name">{displayName}</span>
+                      {description && description !== displayName &&
                         <span className="new-task-type-description">{description}</span>}
                     </button>
                   );
@@ -1056,11 +1064,15 @@ export default function NewTaskPage() {
               <h1>{t('pages.newTask.selectPrompt')}</h1>
               <p>{t('pages.newTask.selectPromptHint')}</p>
             </div>
+          ) : supportsBulkHours ? (
+            <SpecialHours key={selectedTT.id} taskTypeId={selectedTT.id} />
           ) : (
             <div className="new-task-workspace">
               <div className="new-task-form-column">
               <div style={{ marginBottom: 28 }}>
                 <h1 style={{ fontSize: '1.35rem', fontWeight: 700, marginBottom: 4 }}>{selectedTT.name}</h1>
+                {(hoursHandler==='schedule_update_permanent' || hoursHandler==='schedule_update_dates') &&
+                  <HoursGuides key={selectedTT.id} taskTypeId={selectedTT.id}/>}
                 {selectedTT.description && (
                   <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>{selectedTT.description}</p>
                 )}

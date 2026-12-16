@@ -9,7 +9,8 @@ import StatusBadge from '../../components/ui/StatusBadge';
 import { tasksApi } from '../../api';
 import { useAuth } from '../../auth/AuthContext';
 import { hasPermission } from '../../auth/permissions';
-import { useT } from '../../i18n';
+import { useT, useLang } from '../../i18n';
+import { hoursLabel } from './hours-ui';
 import type { Account, Country, Task, TaskStatus, Paginated } from '../../types';
 import TaskPriorityBadge from '../../components/tasks/TaskPriorityBadge';
 import './tasks-list.css';
@@ -29,6 +30,8 @@ export default function TasksList() {
   const qc = useQueryClient();
   const { account } = useAuth();
   const t = useT();
+  const {lang}=useLang();
+  const typeLabel=(value:string)=>value==='🧪 Business Hours Update'?hoursLabel(value,lang):value;
   const searchableSelectCopy = {
     clearLabel: t('common.clearSelection'),
     moreResultsLabel: t('common.moreSearchResults'),
@@ -322,9 +325,9 @@ export default function TasksList() {
                 value={taskTypeF}
                 options={taskTypes.map(taskType => ({
                   value: taskType.id,
-                  label: taskType.name,
+                  label: typeLabel(taskType.name),
                   description: taskType.section?.name,
-                  keywords: taskType.section?.name,
+                  keywords: [taskType.name,taskType.section?.name].join(' '),
                 }))}
                 onChange={value => {
                   setTaskTypeF(value);
@@ -462,7 +465,7 @@ export default function TasksList() {
                       {tk.brand?.brandId && <small>{tk.brand.brandId} · {tk.brand.country}</small>}
                     </Link>
                   </td>
-                  <td className="tasks-type-cell"><strong>{tk.taskType?.name ?? '—'}</strong><small>{tk.id.slice(0, 8)}</small></td>
+                  <td className="tasks-type-cell"><strong>{typeLabel(tk.taskType?.name ?? '—')}</strong><small>{tk.id.slice(0, 8)}</small></td>
                   <td><StatusBadge status={tk.status} /></td>
                   <td><TaskPriorityBadge priority={tk.priority} /></td>
                   <td className="text-muted text-sm">{activeStepFor(tk) ?? '—'}</td>
