@@ -47,9 +47,9 @@ export class SpecialHoursService {
     return {taskTypeId,type,fileField,brandField};
   }
 
-  private authorizedBrands(user:JwtUser) {
+  private authorizedBrands(user:JwtUser, requireIntegration=true) {
     const admin=user.roles.some(r=>r===AccountRole.admin || r===AccountRole.super_admin);
-    return {deletedAt:null,...(!admin && {ownerId:user.id}),application:{is:{deletedAt:null}}};
+    return {deletedAt:null,...(!admin && {ownerId:user.id}),...(requireIntegration && {application:{is:{deletedAt:null}}})};
   }
 
   async template(taskTypeId:string,user:JwtUser) {
@@ -73,7 +73,7 @@ export class SpecialHoursService {
     });
     if (!items.length) return [];
     const brands=await this.prisma.brand.findMany({
-      where:{...this.authorizedBrands(user),brandId:{in:items.map(i=>i.brandId)}},
+      where:{...this.authorizedBrands(user,false),brandId:{in:items.map(i=>i.brandId)}},
       select:{brandId:true, brandName:true, country:true},
     });
     return brands.flatMap(b=>items.filter(i=>i.brandId===b.brandId).map(i=>({

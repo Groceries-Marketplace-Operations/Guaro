@@ -78,7 +78,7 @@ function BrandExamples({base}:{base:string}) {
       {!files && !error && <p>{t('Loading examples…')}</p>}
       {files?.length===0 && <p>{t('No examples are available for the brands you can access.')}</p>}
       {!!files?.length && <>
-        <p>{t('Open Completed example to see the hours recorded by DiDi for three stores on December 15, 2026. The Hours sheet is blank, so uploading the unchanged file won’t update any stores.')}</p>
+        <p>{t('Hours contains real schedules for three stores, retrieved from DiDi on December 15, 2026. Upload to preview. Confirm only if you intend to replace the schedules.')}</p>
         <div className="hours-example-links">
           {files.map(item=><button type="button" key={item.key} className="btn btn-ghost"
             aria-label={t('Download example for {brand}',{brand:item.label})} disabled={!!busy} onClick={()=>download(item)}>

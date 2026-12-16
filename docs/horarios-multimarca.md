@@ -2,7 +2,7 @@
 
 In **Tasks → New Task**, select **🧪 Business Hours Update** in Operations and choose **Download template**. The permanent and specific-day tasks remain separate and continue to use their original forms. Send this English workbook directly to the merchant or fill it in yourself. You can include multiple brands, individual stores, weekly hours and special dates in the same upload.
 
-Use **Download examples by brand** to see real store schedules captured on December 15, 2026. Each example has a blank Hours sheet. View **Completed example** for real schedules, and **Examples** for guidance. Dates in the past are for reference only. Examples are only available for brands you can access.
+Use **Download examples by brand** to see real store schedules captured on December 15, 2026. The **Hours** sheet in each example is filled with real schedules for three stores. Uploading opens a preview. Confirming a file in live mode can replace real schedules. **Completed example** keeps a reference copy, and **Examples** provides guidance. Dates in the past are for reference only. Examples are only available for brands you can access.
 
 ## Fill in Hours
 
