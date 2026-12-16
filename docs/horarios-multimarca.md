@@ -48,6 +48,8 @@ After deploying the new handler, run `ops/enable-business-hours.sql` once agains
 
 The optional brand examples are private encrypted snapshots kept under `uploads/.hours-examples`, separate from user uploads and the source repository. Upload reviews still expire after 24 hours.
 
+Store the comparison guides as `Tequila-Business-Hours-Guide.pdf` and `Tequila-Guia-de-horarios.pdf` in the same private directory. Users who can create a task in any of the three business hours forms can download either language from that form.
+
 `BULK_PERMANENT_HOURS_LIVE` and `BULK_SPECIAL_HOURS_LIVE` default to false. If any requested update is disabled, the entire upload stays in preview. For mixed uploads, enable both settings to allow confirmation. Keep the same configuration, encryption key and shared `uploads` storage for the API and worker.
 
 A confirmation is valid for 15 minutes. Tequila rechecks the workbook and target stores, creates one task per brand and schedule type in a transaction, then activates eligible tasks. Reusing a confirmation cannot create duplicate tasks. Check the tasks for individual store results.

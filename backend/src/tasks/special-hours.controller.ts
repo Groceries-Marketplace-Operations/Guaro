@@ -1,5 +1,7 @@
-import { BadRequestException, Body, Controller, Get, Param, ParseUUIDPipe, Post, Res, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, NotFoundException, Param, ParseUUIDPipe, Post, Res, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { Response } from 'express';
 import { memoryStorage } from 'multer';
 import { Permissions } from '../access-control/permissions.decorator';
@@ -27,6 +29,24 @@ export class SpecialHoursController {
     if (!task.stepDefinitions.some(s=>s.handler?.name===BUSINESS_HOURS_HANDLER)) {
       throw new BadRequestException('Select a business hours task.');
     }
+  }
+
+  @Get('guide/:lang')
+  async guide(@Param('taskTypeId', ParseUUIDPipe) type: string, @Param('lang') lang: string,
+    @CurrentUser() user: JwtUser, @Res() response: Response) {
+    const task = await this.validation.assertTaskTypeAccess(type, user);
+    const handlers = [BUSINESS_HOURS_HANDLER, 'schedule_update_dates', 'schedule_update_permanent'];
+    if (!task.stepDefinitions.some(s => s.handler && handlers.includes(s.handler.name))) {
+      throw new NotFoundException();
+    }
+    const name = lang === 'en' ? 'Tequila-Business-Hours-Guide.pdf'
+      : lang === 'es' ? 'Tequila-Guia-de-horarios.pdf' : null;
+    if (!name) throw new NotFoundException();
+    const bytes = await readFile(join(process.cwd(), 'uploads', '.hours-examples', name))
+      .catch(() => { throw new NotFoundException('Guide unavailable.'); });
+    response.setHeader('Cache-Control', 'private, no-store');
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.attachment(name).send(bytes);
   }
 
   @Get('reviews')

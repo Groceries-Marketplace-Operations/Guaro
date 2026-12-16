@@ -31,12 +31,36 @@ async function message(error: unknown) {
 type ReviewFile = {id:string;name:string;uploader:string;kind:string;size:number;uploadedAt:number;expiresAt:number};
 
 
-async function downloadWorkbook(path:string,name:string) {
+async function downloadFile(path:string,name:string) {
   const {data}=await client.get<Blob>(path,{responseType:'blob'});
   const link=document.createElement('a');
   const url=URL.createObjectURL(data);
   link.href=url;link.download=name;link.click();
   setTimeout(()=>URL.revokeObjectURL(url),30000);
+}
+
+export function HoursGuides({taskTypeId}:{taskTypeId:string}) {
+  const {t}=useHoursUi();
+  const [busy,setBusy]=useState('');
+  const [failed,setFailed]=useState(false);
+  async function getGuide(lang:'en'|'es') {
+    setBusy(lang);
+    setFailed(false);
+    try {
+      await downloadFile('/tasks/special-hours/'+taskTypeId+'/guide/'+lang,
+        lang==='en'?'Tequila-Business-Hours-Guide.pdf':'Tequila-Guia-de-horarios.pdf');
+    } catch {
+      setFailed(true);
+    } finally { setBusy(''); }
+  }
+  return <div className="hours-guides">
+    <span>{t('Comparison guide (PDF)')}</span>
+    {(['en','es'] as const).map(code=><button className="btn btn-ghost" type="button" key={code}
+      onClick={()=>getGuide(code)} disabled={!!busy}>
+      {busy===code?t('Downloading…'):<span lang={code}>{code==='en'?'English':'Español'}</span>}
+    </button>)}
+    {failed && <span role="alert">{t('Could not download the guide. Please try again.')}</span>}
+  </div>;
 }
 
 type BrandExample = {key:string;label:string};
@@ -61,7 +85,7 @@ function BrandExamples({base}:{base:string}) {
   async function download({key,label}:BrandExample) {
     setBusy(key);setError(undefined);
     try {
-      await downloadWorkbook(base+'/examples/'+encodeURIComponent(key),'Tequila-Example-'+key+'.xlsx');
+      await downloadFile(base+'/examples/'+encodeURIComponent(key),'Tequila-Example-'+key+'.xlsx');
     } catch {
       setError({brand:label});
     } finally {setBusy('');}
@@ -114,7 +138,7 @@ function HoursNotice({taskTypeId,revision}:{taskTypeId:string;revision?:unknown}
   const download=async (item:ReviewFile)=>{
     setBusy(item.id);setError('');
     try {
-      await downloadWorkbook(base+'/'+item.id,item.name);
+      await downloadFile(base+'/'+item.id,item.name);
     } catch (e) {setError(await message(e));} finally {setBusy('');}
   };
   return <div className="hours-safety">
@@ -192,7 +216,7 @@ function SkippedShops({rows,empty}:{rows:SkippedShop[];empty:boolean}) {
     return query?rows.filter(row=>row.shopId.includes(query) || row.cell===query):rows;
   },[rows,search]);
   return <aside className="hours-notice hours-skipped" aria-label={t('Skipped rows')}>
-    <strong>{t(rows.length===1?'{n} row skipped.':'{n} rows skipped.',{n:rows.length})}</strong>
+    <strong>{t(rows.length===1?'{n} row skipped.':'{n} rows skipped.',{n:rows.length})}</strong>{' '}
     {rows.length===1?t('Tequila could not find this Shop ID.'):t('Tequila could not find the Shop IDs in these rows.')}
     {empty && <p>{t('There are no changes to send. Check the Shop IDs and upload the corrected file.')}</p>}
     <details open={rows.length<=3}>
@@ -252,7 +276,7 @@ export default function SpecialHours({taskTypeId}:{taskTypeId:string}) {
     if (busy) return;
     setBusy('download');setError('');
     try {
-      await downloadWorkbook(base+'/template','Tequila-Business-Hours.xlsx');
+      await downloadFile(base+'/template','Tequila-Business-Hours.xlsx');
     } catch (e) {setError(await message(e));} finally {setBusy('');}
   }
 
@@ -305,6 +329,7 @@ export default function SpecialHours({taskTypeId}:{taskTypeId:string}) {
           <div><strong>{t('Weekly hours')}</strong><span>{t('Monday – Friday')}</span><small>{t('Cover all seven days. Use Closed for days off.')}</small></div>
           <div><strong>{t('Special dates')}</strong><span>2030-12-24</span><small>{t('Leave To blank for one day or add an end date.')}</small></div>
         </div>
+        <HoursGuides key={taskTypeId+"-guides"} taskTypeId={taskTypeId}/>
         <BrandExamples key={taskTypeId} base={base}/>
         <input ref={picker} type="file" hidden accept=".xlsx" onChange={e=>{const selected=e.target.files?.[0];e.target.value='';if(selected)void review(selected);}}/>
         <button type="button" className="hours-drop" disabled={!!busy} onClick={()=>picker.current?.click()}

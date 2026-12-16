@@ -2,6 +2,8 @@ import { intlLocaleForLang, useLang, type Lang } from '../../i18n';
 import { hoursMessage } from './hours-message';
 
 const dictionary: Record<string, [string,string]> = {
+  "Comparison guide (PDF)": ["Guía comparativa (PDF)","对比指南（PDF）"],
+  "Could not download the guide. Please try again.": ["No se pudo descargar la guía. Inténtalo de nuevo.","无法下载指南，请重试。"],
   "Pilot · Review and update weekly hours and special dates for multiple brands using one Excel file.": ["Prueba · Revisa y actualiza horarios semanales y fechas especiales de varias marcas con un solo Excel.","试用 · 使用同一个 Excel 文件核对并更新多个品牌的每周营业时间和特殊日期。"],
   "Update business hours": ["Actualizar horarios","更新营业时间"],
   "🧪 Business Hours Update": ["🧪 Actualización de horarios","🧪 营业时间更新"],

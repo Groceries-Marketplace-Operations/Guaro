@@ -1,5 +1,8 @@
 .hours-panel { display:grid;gap:18px;max-width:1250px;font-size:.86rem;color:var(--text);line-height:1.55;min-width:0;grid-template-columns:minmax(0,1fr); }
 .hours-panel h1 { font-size:1.4rem;line-height:1.3; }
+.hours-guides {display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:10px 0;font-size:.82rem;color:var(--text-secondary);}
+.hours-guides button {font-size:.79rem;padding:5px 10px;}
+.hours-guides [role=alert] {color:var(--danger);flex-basis:100%;}
 .hours-panel h2 { display:flex;align-items:center;gap:10px;font-size:1rem;margin:0; }
 .hours-panel h2 span { background:var(--orange-muted);color:var(--orange-dark);border-radius:9px;min-width:28px;height:28px;display:grid;place-items:center;font-size:.9rem; }
 .hours-panel p { margin:7px 0 0;color:var(--text-secondary); }
