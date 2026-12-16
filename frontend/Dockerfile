@@ -10,8 +10,6 @@ COPY . .
 # VITE_API_URL is baked in at build time
 ARG VITE_API_URL=https://guaro.didi-shop.com/api
 ENV VITE_API_URL=$VITE_API_URL
-ARG VITE_ENABLE_CATALOG_HEALTH=true
-ENV VITE_ENABLE_CATALOG_HEALTH=$VITE_ENABLE_CATALOG_HEALTH
 
 RUN npm run build
 

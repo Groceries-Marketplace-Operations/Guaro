@@ -1,6 +1,6 @@
-import { lazy, Suspense, useState } from 'react';
+import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Navigate, useSearchParams } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import Topbar from '../../components/layout/Topbar';
 import Modal from '../../components/ui/Modal';
 import { appConfigApi, assignmentRulesApi, accountsApi } from '../../api';
@@ -26,10 +26,7 @@ const EditIcon = () => (
   </svg>
 );
 
-type Tab = 'assignment' | 'catalog' | 'litellm';
-
-// Admins can provision the key after deployment, even before the catalog UI is enabled.
-const LiteLlmSettings = lazy(() => import('../catalog-health/LiteLlmSettings'));
+type Tab = 'assignment' | 'catalog';
 
 const CATEGORY_LABELS: Record<string, string> = {
   country: 'Countries',
@@ -45,16 +42,17 @@ const CATEGORY_ORDER = ['country', 'ka_type', 'biz_category', 'menu_integration'
 
 export default function SettingsPage() {
   const { account } = useAuth();
-  return account?.roles.includes('super_admin') ? <AdminSettings /> : <Navigate to="/" replace />;
-}
-
-function AdminSettings() {
+  const nav = useNavigate();
   const qc = useQueryClient();
   const t = useT();
-  const [params, setParams] = useSearchParams();
-  const current = params.get('tab');
-  const tab: Tab = current === 'catalog' || current === 'litellm' ? current : 'assignment';
-  const setTab = (value: Tab) => setParams(value === 'assignment' ? {} : { tab: value });
+  const isSA = account?.roles.includes('super_admin') ?? false;
+
+  if (!isSA) {
+    nav('/');
+    return null;
+  }
+
+  const [tab, setTab] = useState<Tab>('assignment');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
 
@@ -71,13 +69,11 @@ function AdminSettings() {
   const { data: rulesRaw = [] } = useQuery<BrandAssignmentRule[]>({
     queryKey: ['assignment-rules'],
     queryFn: () => assignmentRulesApi.list().then(r => r.data as BrandAssignmentRule[]),
-    enabled: tab === 'assignment',
   });
 
   const { data: configRaw = {} } = useQuery<Record<string, AppConfigOption[]>>({
     queryKey: ['app-config'],
     queryFn: () => appConfigApi.all().then(r => r.data),
-    enabled: tab === 'catalog',
   });
 
   const { data: bposResult } = useQuery<{ data: Account[] }>({
@@ -196,21 +192,14 @@ function AdminSettings() {
           </div>
         </div>
 
-        <div className="tabs" style={{ flexWrap: 'wrap' }}>
+        <div className="tabs">
           <div className={`tab ${tab === 'assignment' ? 'active' : ''}`} onClick={() => setTab('assignment')}>
             {t('pages.settings.tabAssignment')}
           </div>
           <div className={`tab ${tab === 'catalog' ? 'active' : ''}`} onClick={() => setTab('catalog')}>
             {t('pages.settings.tabCatalog')}
           </div>
-          <button type="button" className={`tab ${tab === 'litellm' ? 'active' : ''}`}
-            style={{ borderWidth: '0 0 2px', background: 'transparent', fontFamily: 'inherit' }}
-            aria-pressed={tab === 'litellm'} onClick={() => setTab('litellm')}>LiteLLM</button>
         </div>
-
-        {tab === 'litellm' && <Suspense fallback={<p role="status">Cargando LiteLLM…</p>}>
-          <LiteLlmSettings />
-        </Suspense>}
 
         {tab === 'assignment' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 4 }}>
