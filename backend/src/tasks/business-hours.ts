@@ -7,8 +7,12 @@ import {
 import { readWeeklyWorkbook, WEEKDAYS, WeeklyParsed, WeeklyRow } from './weekly-hours';
 
 export const BUSINESS_HOURS_HANDLER = 'schedule_update_business_hours';
-const HEADER = 7;
-const HEADERS = ['Brand Name','Brand ID','Shop ID','Store Name','From','To','Hours','Second shift'];
+export const HOURS_HEADER_ROW = 7;
+const TARGET_HEADERS = ['Brand Name','Brand ID','Shop ID','Store Name'];
+export const HOURS_HEADERS = [
+  ...TARGET_HEADERS,'Start Date or Weekday','End Date or Weekday','Opening Hours','Additional Hours (Optional)',
+];
+const ORIGINAL_HEADERS = [...TARGET_HEADERS,'From','To','Hours','Second shift'];
 const names = new Map<string,number>();
 for (const [i,name] of [...WEEKDAYS,'lunes','martes','miércoles','jueves','viernes','sábado','domingo'].entries()) {
   const key=name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
@@ -35,10 +39,12 @@ export async function parseBusinessHours(buffer:Buffer,today=todayInMexico()) {
     return {parts:[old] as ScheduleRows[],issues:[] as Issue[],ignored:old.ignored,merchant:!!old.merchant};
   }
   if (!sheet || book.worksheets.some(s=>!['Hours','Examples','Completed example'].includes(s.name)) ||
-      sheet.state!=='visible' || HEADERS.some((v,i)=>String(sheet.getCell(HEADER,i+2).value).trim().toLowerCase()!==v.toLowerCase())) {
+      sheet.state!=='visible' || ![HOURS_HEADERS,ORIGINAL_HEADERS].some(headers=>headers.every(
+        (v,i)=>String(sheet.getCell(HOURS_HEADER_ROW,i+2).value).trim().toLowerCase()===v.toLowerCase(),
+      ))) {
     throw new BadRequestException('Use the Hours sheet and keep the eight headers in row 7. Only Examples and Completed example may accompany it.');
   }
-  if (sheet.rowCount>HEADER+HOURS_SHOP_LIMIT || sheet.columnCount>256) {
+  if (sheet.rowCount>HOURS_HEADER_ROW+HOURS_SHOP_LIMIT || sheet.columnCount>256) {
     throw new BadRequestException('Use up to 20,000 rows in the original template.');
   }
   const issues:Issue[]=[];
@@ -46,7 +52,7 @@ export async function parseBusinessHours(buffer:Buffer,today=todayInMexico()) {
   const weekly:WeeklyRow[]=[];
   let ignored=0;
   sheet.eachRow((row,index)=>{
-    if (index<HEADER) return;
+    if (index<HOURS_HEADER_ROW) return;
     const before=issues.length;
     const reported=new Set<string>();
     const issue=(cell:ExcelJS.Cell,message:string)=>{
@@ -65,7 +71,7 @@ export async function parseBusinessHours(buffer:Buffer,today=todayInMexico()) {
       populated=true;
       if (col<2 || col>9) issue(cell,'Keep all data in columns B through I.');
     });
-    if (!populated || index===HEADER) return;
+    if (!populated || index===HOURS_HEADER_ROW) return;
     const first=field(8), second=field(9);
     const from=row.getCell(6), to=row.getCell(7);
     if ((!first && empty(from.value) && empty(to.value) && !second) || /^no change$/i.test(first)) {
@@ -112,7 +118,7 @@ export async function parseBusinessHours(buffer:Buffer,today=todayInMexico()) {
       const end=empty(to.value)?start:parseDate(to);
       if (start && end) {
         const msg=rangeError(start,end,today);
-        if (msg) issue(start<today?from:to,msg.replace('Start Date','From').replace('End Date','To'));
+        if (msg) issue(start<today?from:to,msg);
       }
       if (issues.length===before) dates.push({...target,start,end,hours});
     }

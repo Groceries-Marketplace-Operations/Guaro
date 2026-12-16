@@ -132,7 +132,9 @@ test('the pilot has an independent task type and rechecks permissions and switch
   const file={originalname:'Business hours.xlsx',buffer:await book(sample)} as Express.Multer.File;
   try {
     process.chdir(temp);
-    assert.deepEqual(await service.template('pilot',user),await readFile(source));
+    const workbook=new ExcelJS.Workbook();
+    await workbook.xlsx.load(Uint8Array.from(await service.template('pilot',user)).buffer);
+    assert.equal(workbook.getWorksheet('Hours')?.getCell('F7').value,'Start Date or Weekday');
     for(const id of ['regular','dates']) await assert.rejects(service.template(id,user),/does not support/);
     const preview=await service.preview('pilot',user,file);
     assert.equal(preview.errors,0);assert.equal(preview.live,false);assert.equal(preview.confirmation,null);

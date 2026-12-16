@@ -1,6 +1,6 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { AccountRole, ShopStatus } from '@prisma/client';
+import { ShopStatus, TaskStatus } from '@prisma/client';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -13,6 +13,9 @@ import { TasksService } from './tasks.service';
 import { groupHours, HoursBrand, resolveBrands, ScheduleTarget } from './special-hours';
 import { groupWeekly } from './weekly-hours';
 import { BUSINESS_HOURS_HANDLER, parseBusinessHours, ScheduleRows } from './business-hours';
+import { HoursSchedule, localHoursSimulation, readHoursSchedule, SIMULATED_HOURS_PREFIX } from './business-hours-schedule';
+import { buildHoursTemplate, formatHoursExample } from './hours-template';
+import { hoursBrandScope } from './hours-brand-scope';
 
 const active = [ShopStatus.integrated, ShopStatus.online];
 const shopFields = { id: true, shopId: true, appShopId: true, name: true, brandId: true } as const;
@@ -26,7 +29,11 @@ function taskUuid(signature: string, brandId: string) {
 }
 
 @Injectable()
-export class SpecialHoursService {
+export class SpecialHoursService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(SpecialHoursService.name);
+  private simulationTimer?: NodeJS.Timeout;
+  private checkingSchedule = false;
+
   constructor(
     private prisma: PrismaService,
     private validation: TaskValidationService,
@@ -34,6 +41,57 @@ export class SpecialHoursService {
     private engine: TaskEngineService,
     private config: ConfigService,
   ) {}
+
+  private get simulation() {
+    return localHoursSimulation(key => this.config.get<string>(key));
+  }
+
+  onModuleInit() {
+    // In the isolated mirror, running the global scheduler would also wake up
+    // unrelated copied tasks. Claim only simulated uploads for this handler.
+    if (this.simulation) {
+      this.simulationTimer = setInterval(() => void this.activateDueSimulations(), 15_000);
+      this.simulationTimer.unref();
+    }
+  }
+
+  onModuleDestroy() {
+    clearInterval(this.simulationTimer);
+  }
+
+  async activateDueSimulations() {
+    if (!this.simulation || this.checkingSchedule) return;
+    this.checkingSchedule = true;
+    try {
+      const steps = await this.prisma.stepInstance.findMany({
+        where: {
+          status: 'pending',
+          stepDefinition: { executionType: 'automatic', handler: { name: BUSINESS_HOURS_HANDLER } },
+          task: {
+            status: TaskStatus.scheduled, scheduledStart: { lte: new Date() }, deletedAt: null,
+            taskType: { active: true, deletedAt: null },
+            formValues: { some: { valor: { startsWith: SIMULATED_HOURS_PREFIX, endsWith: '.enc' } } },
+          },
+        },
+        select: { id: true, taskId: true, stepDefinition: { select: { handlerId: true } } },
+        orderBy: { task: { scheduledStart: 'asc' } }, take: 100,
+      });
+      for (const step of steps) {
+        try {
+          const handlerId = step.stepDefinition.handlerId;
+          if (handlerId && await this.engine.activateStep(step.id, TaskStatus.scheduled)) {
+            this.engine.emitAutoStep(step.id, handlerId, step.taskId);
+          }
+        } catch {
+          this.logger.error('Could not activate local business hours simulation ' + step.taskId);
+        }
+      }
+    } catch {
+      this.logger.error('Could not check scheduled business hours simulations.');
+    } finally {
+      this.checkingSchedule = false;
+    }
+  }
 
   private async context(taskTypeId: string, user: JwtUser) {
     const type = await this.validation.assertTaskTypeAccess(taskTypeId, user);
@@ -47,14 +105,9 @@ export class SpecialHoursService {
     return {taskTypeId,type,fileField,brandField};
   }
 
-  private authorizedBrands(user:JwtUser, requireIntegration=true) {
-    const admin=user.roles.some(r=>r===AccountRole.admin || r===AccountRole.super_admin);
-    return {deletedAt:null,...(!admin && {ownerId:user.id}),...(requireIntegration && {application:{is:{deletedAt:null}}})};
-  }
-
   async template(taskTypeId:string,user:JwtUser) {
     await this.context(taskTypeId,user);
-    return readFile(join(__dirname,'templates','business-hours.xlsx'));
+    return buildHoursTemplate();
   }
 
   // Examples are private snapshots installed outside the source tree. Resolve access
@@ -73,7 +126,7 @@ export class SpecialHoursService {
     });
     if (!items.length) return [];
     const brands=await this.prisma.brand.findMany({
-      where:{...this.authorizedBrands(user,false),brandId:{in:items.map(i=>i.brandId)}},
+      where:{...hoursBrandScope(user,false),brandId:{in:items.map(i=>i.brandId)}},
       select:{brandId:true, brandName:true, country:true},
     });
     return brands.flatMap(b=>items.filter(i=>i.brandId===b.brandId).map(i=>({
@@ -89,34 +142,46 @@ export class SpecialHoursService {
     if (data.brandId!==item.brandId || data.key!==item.key || typeof data.content!=='string') {
       throw new NotFoundException('Example unavailable for this brand.');
     }
-    return Buffer.from(data.content,'base64');
+    return formatHoursExample(Buffer.from(data.content,'base64'));
   }
 
-  private async prepare(taskTypeId:string,user:JwtUser,file:Express.Multer.File) {
+  private async prepare(taskTypeId:string,user:JwtUser,file:Express.Multer.File,options:HoursSchedule) {
     const entry=await this.context(taskTypeId,user);
     if (!file?.buffer || !/\.xlsx$/i.test(file.originalname)) throw new BadRequestException('Upload an Excel workbook with the .xlsx extension.');
     const {parts,issues,ignored,merchant}=await parseBusinessHours(file.buffer);
+    const {scheduleAt,timeZone,firstDate,issues:scheduleIssues}=readHoursSchedule(options,Date.now(),this.simulation);
+    issues.unshift(...scheduleIssues);
     const plans=[];
     const skippedShops:{cell:string;shopId:string}[]=[];
     for (const part of parts) {
       const result=await this.resolveTargets(part,user);
       issues.push(...result.issues);
+      if (firstDate && !('weekly' in part)) {
+        const omitted = new Set(result.skipped.map(s=>s.shopId));
+        for (const row of part.rows) {
+          if (!omitted.has(row.shopId) && row.start < firstDate) {
+            issues.push({cell:(row.merchant?'D':'F')+row.row, message:'This date is before the scheduled execution day.'});
+          }
+        }
+      }
       skippedShops.push(...result.skipped);
       if (result.groups.length) plans.push({...entry,weekly:'weekly' in part,groups:result.groups});
     }
     skippedShops.sort((a,b)=>Number(a.cell.slice(1))-Number(b.cell.slice(1)));
-    const live=plans.length>0 && plans.every(p=>this.config.get(
+    const simulation=this.simulation;
+    const mirror=this.config.get('NODE_ENV')==='development' && this.config.get('BULK_HOURS_SIMULATION')==='true';
+    const live=plans.length>0 && !mirror && plans.every(p=>this.config.get(
       p.weekly?'BULK_PERMANENT_HOURS_LIVE':'BULK_SPECIAL_HOURS_LIVE')==='true');
     const fingerprint = createHash('sha256').update(file.buffer).update(JSON.stringify([
-      user.id,taskTypeId,live,skippedShops,plans.map(p=>[p.taskTypeId,p.weekly,p.type.updatedAt,p.type.stepDefinitions[0].id,
+      user.id,taskTypeId,live,simulation,scheduleAt,timeZone,skippedShops,plans.map(p=>[p.taskTypeId,p.weekly,p.type.updatedAt,p.type.stepDefinitions[0].id,
         p.fileField.id,p.brandField.id,p.groups]),
     ])).digest('hex');
-    return {plans,issues,ignored,skippedShops,merchant,live,fingerprint};
+    return {plans,issues,ignored,skippedShops,merchant,live,simulation,scheduleAt,timeZone,fingerprint};
   }
 
   private async resolveTargets(parsed:ScheduleRows,user:JwtUser) {
     const records = await this.prisma.brand.findMany({
-      where:this.authorizedBrands(user),
+      where:hoursBrandScope(user),
       select: { id:true, brandName:true, brandId:true, country:true, application:{select:{id:true,appId:true}} },
     });
     const brands: HoursBrand[] = records.flatMap(b => b.application ? [{ ...b, application:b.application }] : []);
@@ -172,14 +237,15 @@ export class SpecialHoursService {
       .update('business-hours/v3/' + nonce + '/' + fingerprint).digest('hex');
   }
 
-  async preview(taskTypeId: string, user: JwtUser, file: Express.Multer.File) {
-    const plan = await this.prepare(taskTypeId,user,file);
+  async preview(taskTypeId: string, user: JwtUser, file: Express.Multer.File, options: HoursSchedule = {}) {
+    const plan = await this.prepare(taskTypeId,user,file,options);
     const groups=plan.plans.flatMap(p=>p.groups.map(g=>({...g,weekly:p.weekly})));
     const nonce = Date.now() + '-' + randomUUID();
     return {
       live:plan.live, weekly:plan.plans.some(p=>p.weekly), special:plan.plans.some(p=>!p.weekly),
+      simulation:plan.simulation, scheduleAt:plan.scheduleAt, timeZone:plan.timeZone,
       merchant:plan.merchant, ignored:plan.ignored, skippedShops:plan.skippedShops, errors:plan.issues.length, issues:plan.issues.slice(0,100),
-      confirmation: !plan.issues.length && groups.length && plan.live ? nonce + '.' + this.sign(plan.fingerprint, nonce) : null,
+      confirmation: !plan.issues.length && groups.length && (plan.live || plan.simulation) ? nonce + '.' + this.sign(plan.fingerprint, nonce) : null,
       groups:groups.map(({brand,shops,weekly})=>({
         weekly,brand:brand.brandName, brandId:brand.brandId, country:brand.country,
         shops:shops.map(shop=>({
@@ -190,20 +256,21 @@ export class SpecialHoursService {
     };
   }
 
-  async confirm(taskTypeId: string, user: JwtUser, file: Express.Multer.File, confirmation: string) {
-    if (this.config.get('BULK_SPECIAL_HOURS_LIVE')!=='true' && this.config.get('BULK_PERMANENT_HOURS_LIVE')!=='true') {
+  async confirm(taskTypeId: string, user: JwtUser, file: Express.Multer.File, confirmation: string, options: HoursSchedule = {}) {
+    if (!this.simulation && this.config.get('BULK_SPECIAL_HOURS_LIVE')!=='true' && this.config.get('BULK_PERMANENT_HOURS_LIVE')!=='true') {
       throw new ForbiddenException('Preview only. No changes were sent to DiDi.');
     }
     if (typeof confirmation !== 'string' || !/^\d{13}-[a-f0-9-]{36}\.[a-f0-9]{64}$/.test(confirmation)) throw expired();
     const [nonce, signature] = confirmation.split('.');
     const age = Date.now() - Number(nonce.slice(0,13));
     if (age < 0 || age > 15*60_000) throw expired();
-    const plan = await this.prepare(taskTypeId,user,file);
-    if (!plan.live || plan.issues.length || plan.plans.some(p=>!p.groups.length) || signature !== this.sign(plan.fingerprint,nonce)) throw expired();
+    const plan = await this.prepare(taskTypeId,user,file,options);
+    const { simulation, scheduleAt, timeZone } = plan;
+    if ((!plan.live && !simulation) || plan.issues.length || !plan.plans.length || signature !== this.sign(plan.fingerprint,nonce)) throw expired();
 
     const jobs=plan.plans.flatMap(context=>context.groups.map(group=>{
       const id=taskUuid(signature,context.taskTypeId+':'+(context.weekly?'weekly':'special')+':'+group.brand.id);
-      return {id,group,context,filename:'horarios-'+id+'.enc'};
+      return {id,group,context,filename:(simulation?SIMULATED_HOURS_PREFIX:'horarios-')+id+'.enc'};
     }));
     const prior = await this.prisma.task.count({where:{id:{in:jobs.map(j=>j.id)},createdById:user.id}});
     if (prior) throw new ConflictException('You already confirmed this upload. Check the existing tasks.');
@@ -215,12 +282,14 @@ export class SpecialHoursService {
     try {
       for (const job of jobs) {
         const path = join(dir,job.filename);
-        await writeFile(path, encrypt(JSON.stringify(job.group),secret), {flag:'wx',mode:0o600});
+        const payload={...job.group, ...(simulation && {simulation}), ...(scheduleAt && {scheduleAt,timeZone})};
+        await writeFile(path, encrypt(JSON.stringify(payload),secret), {flag:'wx',mode:0o600});
         createdFiles.push(path);
       }
       created = await this.prisma.$transaction(async tx => {
         // Serialize only the short creation transactions. Do not hold a lock while calling DiDi.
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(732943001)`;
+        if (scheduleAt && Date.parse(scheduleAt) <= Date.now()) throw expired();
         const activeTask = await tx.taskShop.findFirst({
           where:{
             shopId:{in:[...new Set(jobs.flatMap(j=>j.group.shops.map(s=>s.id)))]},
@@ -232,12 +301,13 @@ export class SpecialHoursService {
         for (const {id,group,filename,context} of jobs) {
           const {created, onboarding} = await this.tasks.persistTask(tx,context.type,{
             taskTypeId:context.taskTypeId,
+            scheduledStart:scheduleAt ?? undefined,
             formValues:[
               {formFieldId:context.brandField.id,brandId:group.brand.id},
               {formFieldId:context.fileField.id,value:filename},
             ],
           },user.id,group.brand.id,group.shops.map(s=>s.id),id);
-          results.push({id:created.id,weekly:context.weekly,brand:group.brand.brandName, blocked:onboarding.blockedByBrand});
+          results.push({id:created.id,weekly:context.weekly,brand:group.brand.brandName, scheduled:!!scheduleAt, blocked:onboarding.blockedByBrand});
         }
         return results;
       }, {timeout:30000});
@@ -252,12 +322,12 @@ export class SpecialHoursService {
     const tasks = [];
     for (const task of created) {
       let activationFailed = false;
-      if (!task.blocked) {
+      if (!task.blocked && !task.scheduled) {
         try { await this.engine.advanceTask(task.id); }
         catch { activationFailed = true; }
       }
       tasks.push({...task,activationFailed});
     }
-    return { tasks };
+    return { tasks, simulation, scheduleAt, timeZone };
   }
 }

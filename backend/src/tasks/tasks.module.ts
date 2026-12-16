@@ -3,6 +3,7 @@ import { WebhooksModule } from '../webhooks/webhooks.module';
 import { TaskEngineService } from './task-engine.service';
 import { TasksController } from './tasks.controller';
 import { TasksService } from './tasks.service';
+import { HoursCatalogService } from './hours-catalog.service';
 import { SpecialHoursService } from './special-hours.service';
 import { HoursReviewService } from './special-hours-review.service';
 import { SpecialHoursController } from './special-hours.controller';
@@ -13,7 +14,7 @@ import { StoreOnboardingModule } from '../store-onboarding/store-onboarding.modu
 @Module({
   imports: [WebhooksModule, SectionsModule, StoreOnboardingModule],
   controllers: [TasksController, SpecialHoursController],
-  providers: [TasksService, TaskEngineService, TaskValidationService, SpecialHoursService, HoursReviewService],
+  providers: [TasksService, TaskEngineService, TaskValidationService, SpecialHoursService, HoursReviewService, HoursCatalogService],
   exports: [TaskEngineService],
 })
 export class TasksModule {}

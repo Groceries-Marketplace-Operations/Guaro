@@ -6,18 +6,18 @@
     ["Regular hours","Weekdays define regular hours. Send the complete week, including closed days. Store exceptions can use the other weekdays from an ALL row in the same file."],
     ["Within one file","A store overrides ALL for the same day. Do not repeat a weekday or overlap dates for the same store or brand."]
   ],
-  "headers": ["Brand Name","Brand ID","Shop ID","Store Name","From","To","Hours","Second shift"],
+  "headers": ["Brand Name","Brand ID","Shop ID","Store Name","Start Date or Weekday","End Date or Weekday","Opening Hours","Additional Hours (Optional)"],
   "groups": [
     {
       "label": "Weekly hours",
       "title": "One store, Monday through Sunday",
-      "tip": "Use weekdays in From and To. The store opens twice on weekdays, has a shorter Saturday and closes on Sunday.",
+      "tip": "Choose weekdays in columns F and G. The store opens twice on weekdays, has a shorter Saturday and closes on Sunday.",
       "rows": [
         ["North Market","1000000000000000001","5700000000000000001","Central","Monday","Friday","08:00-13:00","15:00-20:00"],
         ["North Market","1000000000000000001","5700000000000000001","Central","Saturday","","09:00-17:00",""],
         ["North Market","1000000000000000001","5700000000000000001","Central","Sunday","","Closed",""]
       ],
-      "note": "For one day, leave To blank. Every weekly schedule needs at least one open day."
+      "note": "For one day, leave column G blank. Every weekly schedule needs at least one open day."
     },
     {
       "label": "Store exceptions",
@@ -54,7 +54,7 @@
       "label": "One store",
       "title": "A day, a period or a closure",
       "tip": "Use a Shop ID for one store. Brand and store names are optional and must match the catalog. No change skips a row.",
-      "note": "A blank To means one day. The last row has no hours, so it is skipped. Type CLOSED for an actual closure.",
+      "note": "Leave column G blank for one day. No change skips the last row. Choose Closed to mark a closure.",
       "rows": [
         [
           "",
@@ -105,7 +105,7 @@
     {
       "label": "Split shifts",
       "title": "Two or more shifts on the same day",
-      "tip": "Enter the first shift under Hours and the next under Second shift. Central takes a break from 13:00 to 15:00.",
+      "tip": "Enter the first shift in Opening Hours (H) and the rest in Additional Hours (I). Separate additional shifts with commas. Central takes a break from 13:00 to 15:00.",
       "note": "A range repeats every shift each day, including weekends. Never enter two rows for the same store on the same day.",
       "rows": [
         ["North Market","","5700000000000000001","Central","2030-09-01","","08:00-13:00","15:00-20:00"],
@@ -142,7 +142,7 @@
     {
       "label": "Date ranges",
       "title": "Adjacent periods, gaps and leap years",
-      "tip": "From and To both count. Use another row to change the hours, skip dates or schedule a separate weekend.",
+      "tip": "The period includes both dates in columns F and G. Use another row to change the hours, skip dates or schedule a separate weekend.",
       "note": "The last period includes February 29. A weekend range affects only those dates and does not repeat automatically.",
       "rows": [
         ["Lake Foods","","5700000000000000004","Harbor","2031-04-01","2031-04-15","08:00-16:00",""],
@@ -163,12 +163,12 @@
     ["Mismatched names","Use the exact catalog names or remove the optional names. Check that the store belongs to the selected brand."],
     ["Unavailable stores","Use an assigned brand with an active integration. Check the store status and your permissions."],
     ["Invalid dates","Enter a valid date as YYYY-MM-DD or an Excel date. Check the year. The current date is based on Mexico City time."],
-    ["Reversed dates","To must be on or after From. Leave To empty for a single date or weekday."],
+    ["Reversed dates","The end date in column G must be on or after the start date in column F. Leave G blank for a single date or weekday."],
     ["Overlapping dates","Do not overlap two periods for the same store or two ALL periods for the same brand. Store exceptions may overlap ALL."],
     ["Overlapping shifts","08:00-13:00,12:00-18:00 overlaps. Use 08:00-13:00,14:00-18:00 for a one-hour break."],
     ["Overnight shifts","Split 20:00-02:00 across two dates. Enter 20:00-24:00 on day one and 00:00-02:00 on day two."],
     ["Closed or empty","Use Closed for a day off. No change skips the row. Leave an entire row blank when it is not needed."],
-    ["Extra columns","Keep all eight headers in row 7. Enter changes on Hours only. Paste values, not formulas."],
+    ["Extra columns","Keep all eight headers in row 7. Enter changes only on the Hours sheet. Paste plain values and avoid formulas."],
     ["Large files","Split by brand if needed. Use up to 5 MB, 20,000 rows, 20,000 stores, 366 days per store and 100,000 resulting periods."]
   ],
   "days": ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"],

@@ -2,6 +2,7 @@ import { readFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { decrypt } from '../../common/crypto.util';
 import { calendarDate, HoursChange, HoursGroup, normalizeHours, expandPeriods, todayInMexico } from '../../tasks/special-hours';
+import { localHoursSimulation, SIMULATED_HOURS_PREFIX } from '../../tasks/business-hours-schedule';
 import type { WeeklyGroup, WeekDay } from '../../tasks/weekly-hours';
 import type { HandlerContext } from '../handler.processor';
 import { BATCH_SIZE, COOLDOWN_BATCH_MS, DIDI_BASE, getAuthToken, parseJsonKeepingIds, sleep } from './didi-food.util';
@@ -84,21 +85,27 @@ function matchesWeek(current:unknown,week:WeekDay[]) {
 }
 
 export async function runSpecialHours(ctx: HandlerContext, filename: string, expectedWeekly?: boolean) {
-  if (filename !== 'horarios-' + ctx.taskId + '.enc') {
+  const simulation = filename === SIMULATED_HOURS_PREFIX + ctx.taskId + '.enc';
+  if (!simulation && filename !== 'horarios-' + ctx.taskId + '.enc') {
     throw new Error('The task scope changed. Review the stores again.');
   }
   const path = join(process.cwd(),'uploads','.special-hours',filename);
   try {
     if (!ctx.hoursScopeValid) throw new Error('The task scope changed. Review the stores again.');
-    return await applyHours(ctx,path,expectedWeekly);
+    return await applyHours(ctx,path,simulation,expectedWeekly);
   } catch (err) {
     if (ctx.isLastAttempt) await unlink(path).catch(()=>undefined);
     throw err;
   }
 }
 
-async function applyHours(ctx: HandlerContext, path: string, expectedWeekly?: boolean) {
-  let group: HoursGroup | WeeklyGroup;
+async function claimHoursFile(path:string) {
+  try { await unlink(path); }
+  catch { throw new Error('Could not claim this hours task. Check its status before uploading again.'); }
+}
+
+async function applyHours(ctx: HandlerContext, path: string, simulation: boolean, expectedWeekly?: boolean) {
+  let group: (HoursGroup | WeeklyGroup) & {simulation?:true;scheduleAt?:string;timeZone?:string};
   try {
     group = JSON.parse(decrypt(await readFile(path,'utf8'),process.env.APP_SECRET_ENCRYPTION_KEY ?? ''));
   } catch {
@@ -107,6 +114,12 @@ async function applyHours(ctx: HandlerContext, path: string, expectedWeekly?: bo
   // Only the authenticated payload selects which kind of change this job can send.
   const mismatch = new Error('The workbook does not match this hours task.');
   if (!group || typeof group !== 'object' || !group.brand || !Array.isArray(group.shops)) throw mismatch;
+  // The filename, authenticated payload and worker must all agree. A delayed
+  // simulation can never become a live request after a configuration change.
+  if (simulation !== (group.simulation === true) || (simulation && !localHoursSimulation())) throw mismatch;
+  if (group.scheduleAt !== undefined && !(Date.parse(group.scheduleAt) <= Date.now())) {
+    throw new Error('The scheduled execution time has not arrived.');
+  }
   if ('weekly' in group && group.weekly !== true) throw mismatch;
   const weekly = 'weekly' in group;
   if ((expectedWeekly !== undefined && weekly !== expectedWeekly) ||
@@ -114,7 +127,9 @@ async function applyHours(ctx: HandlerContext, path: string, expectedWeekly?: bo
         ? !('week' in shop) || !Array.isArray(shop.week) || 'periods' in shop
         : !('periods' in shop) || !Array.isArray(shop.periods) || 'week' in shop))) throw mismatch;
   const flag = weekly ? process.env.BULK_PERMANENT_HOURS_LIVE : process.env.BULK_SPECIAL_HOURS_LIVE;
-  if (flag !== 'true') throw new Error('Multi-brand hours updates are disabled');
+  if (!simulation && (flag !== 'true' || process.env.BULK_HOURS_SIMULATION === 'true')) {
+    throw new Error('Multi-brand hours updates are disabled');
+  }
   const app = ctx.brand?.application;
   const current = new Map(ctx.targetShops.map(s=>[s.id,s]));
   if (!app || group.brand.id !== ctx.brand?.id || app.id !== group.brand.application?.id ||
@@ -123,14 +138,32 @@ async function applyHours(ctx: HandlerContext, path: string, expectedWeekly?: bo
     throw new Error('The stores or linked application changed. Upload the file again.');
   }
 
+  if (simulation) {
+    await claimHoursFile(path);
+    const today = todayInMexico();
+    for (const shop of group.shops) {
+      if ('week' in shop) {
+        weeklyGroups(shop.week);
+      } else {
+        const changes = expandPeriods(shop.periods);
+        if (!changes.length || changes[0].date < today) throw new Error('A requested date has expired.');
+        changes.forEach(holiday);
+      }
+    }
+    const total = group.shops.length;
+    ctx.addNote('Local simulation · ' + (weekly?'Permanent hours':'Special hours') +
+      ' · Validated ' + total + ' store(s). No changes were sent to DiDi.');
+    return {simulation:true, total, simulated:total, success:0, unchanged:0, failed:0, failedShops:[]};
+  }
+
+  // Only live executions reach the existing DiDi client and its credentials.
   const failedShops: Array<{shopId:string;rows:number[];error:string}> = [];
   let unchanged = 0;
   const secret = app.appSecret;
   // Consume the validated execution file exactly once. Even a stalled worker recovery
   // cannot repeat a POST if the first worker stops after sending it. The original
   // workbook is held separately for review.
-  try { await unlink(path); }
-  catch { throw new Error('Could not claim this hours task. Check its status before uploading again.'); }
+  await claimHoursFile(path);
 
   const throttled = new Map<number,string>();
   let retryAfter = 0;
