@@ -3,21 +3,25 @@ import { Link } from 'react-router-dom';
 import client from '../../api/client';
 import { hoursGuide } from './hours-guide';
 import { useHoursUi } from './hours-ui';
-import { WeeklyReview, type WeeklyCell } from './WeeklyHours';
+import { HoursDetails, type Group } from './HoursDetails';
+import { HoursCalendar } from './HoursCalendar';
+import { HoursTemplatePicker } from './HoursTemplatePicker';
+import { HoursTiming } from './HoursTiming';
+import { describeTiming, executionTime, initialTiming, type When } from './hours-time';
 import './special-hours.css';
 
-type Period = {start:string; end:string; hours:string; sourceRow:number; source:'brand'|'exception'|'shop'};
-type Shop = {name:string|null; shopId:string; periods:Period[]; week?:WeeklyCell[]};
-type Group = {weekly:boolean; brand:string; country:string; brandId:string; shops:Shop[]};
+import './hours-workspace.css';
+
 type SkippedShop = {cell:string; shopId:string};
 type Preview = {
   groups: Group[]; issues: {cell:string; message:string}[]; errors:number; ignored:number;
   skippedShops?: SkippedShop[];
+  reviewId:string|null; simulation:boolean; scheduleAt:string|null; timeZone:string|null;
   confirmation:string|null; live:boolean; merchant:boolean;
 };
-type Created = {weekly:boolean; id:string; brand:string; blocked:boolean; activationFailed:boolean};
+type Result = Pick<Preview,'simulation'|'scheduleAt'|'timeZone'> & {tasks:Created[]};
+type Created = {scheduled:boolean; weekly:boolean; id:string; brand:string; blocked:boolean; activationFailed:boolean};
 const PAGE = 40;
-const countDays = (start:string,end:string) => (Date.parse(end || start)-Date.parse(start))/86400000+1;
 async function message(error: unknown) {
   const data = (error as {response?:{data?: Blob | {message?: string | string[]}}}).response?.data;
   try {
@@ -31,8 +35,8 @@ async function message(error: unknown) {
 type ReviewFile = {id:string;name:string;uploader:string;kind:string;size:number;uploadedAt:number;expiresAt:number};
 
 
-async function downloadFile(path:string,name:string) {
-  const {data}=await client.get<Blob>(path,{responseType:'blob'});
+async function downloadFile(path:string,name:string,body?:unknown) {
+  const {data}=body ? await client.post<Blob>(path,body,{responseType:'blob'}) : await client.get<Blob>(path,{responseType:'blob'});
   const link=document.createElement('a');
   const url=URL.createObjectURL(data);
   link.href=url;link.download=name;link.click();
@@ -120,19 +124,18 @@ function HoursNotice({taskTypeId,revision}:{taskTypeId:string;revision?:unknown}
   const localTime = (ms:number)=>new Date(ms).toLocaleString(locale,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
   const [open,setOpen]=useState(false);
   const [refresh,setRefresh]=useState(0);
-  const [files,setFiles]=useState<ReviewFile[]>([]);
-  const [loading,setLoading]=useState(false);
+  const [loaded,setLoaded]=useState<{revision:unknown;refresh:number;rows:ReviewFile[];failed:boolean}>();
+  const loading=!loaded||loaded.revision!==revision||loaded.refresh!==refresh;
+  const files=loading?[]:loaded.rows;
   const [error,setError]=useState('');
   const [busy,setBusy]=useState('');
   const base='/tasks/special-hours/'+taskTypeId+'/reviews';
   useEffect(()=>{
     if (!open) return;
     let active=true;
-    setError('');setLoading(true);setFiles([]);
-    client.get<ReviewFile[]>(base).then(r=>{if (active) setFiles(r.data);})
-      .catch(()=>{if (active) setError('Could not load the recent files. Try refreshing.');})
-      .finally(()=>{if (active) setLoading(false);});
-    const timer=window.setInterval(()=>setFiles(list=>list.filter(f=>f.expiresAt>Date.now())),30000);
+    client.get<ReviewFile[]>(base).then(r=>{if (active) setLoaded({revision,refresh,rows:r.data,failed:false});})
+      .catch(()=>{if (active) setLoaded({revision,refresh,rows:[],failed:true});});
+    const timer=window.setInterval(()=>setLoaded(previous=>previous&&{...previous,rows:previous.rows.filter(f=>f.expiresAt>Date.now())}),30000);
     return ()=>{active=false;window.clearInterval(timer);};
   },[open,base,refresh,revision]);
   const download=async (item:ReviewFile)=>{
@@ -142,15 +145,15 @@ function HoursNotice({taskTypeId,revision}:{taskTypeId:string;revision?:unknown}
     } catch (e) {setError(await message(e));} finally {setBusy('');}
   };
   return <div className="hours-safety">
-    <details className="hours-reviews" onToggle={e=>setOpen(e.currentTarget.open)}>
+    <details className="hours-reviews" onToggle={e=>{setOpen(e.currentTarget.open);setError("");if(!e.currentTarget.open)setLoaded(undefined);}}>
       <summary>{t('Recent files · 24 hours')}</summary>
       {open && <>
         <div className="hours-link">
           <span>{t('Valid uploads are available for 24 hours, including previews. A saved file does not confirm that hours were updated.')}</span>
-          <button type="button" className="btn btn-ghost" disabled={loading} onClick={()=>setRefresh(n=>n+1)}>{t('Refresh')}</button>
+          <button type="button" className="btn btn-ghost" disabled={loading} onClick={()=>{setError("");setRefresh(n=>n+1);}}>{t('Refresh')}</button>
         </div>
         {error && <p role="alert">{t(error)}</p>}
-        {loading ? <p>{t('Loading files…')}</p> : !files.length && !error ? <p>{t('No files in the last 24 hours.')}</p> : files.length>0 &&
+        {loading ? <p>{t('Loading files…')}</p> : loaded.failed?<p role="alert">{t('Could not load the recent files. Try refreshing.')}</p> : !files.length && !error ? <p>{t('No files in the last 24 hours.')}</p> : files.length>0 &&
           <div className="hours-table">
             <table aria-label={t('Recent hours files')}><thead><tr><th>{t('File')}</th><th>{t('Uploaded by')}</th><th>{t('Uploaded')}</th><th>{t('Expires')}</th><th>{t('Original')}</th></tr></thead>
               <tbody>{files.map(f=><tr key={f.id}>
@@ -201,8 +204,8 @@ function HoursExamples() {
     </div>
     {selected!==-1 && <div className="hours-guide">
       <span><b>ALL</b> {t('Use Brand Name or Brand ID')}</span>
-      <span><b>{t('One day')}</b> {t('Leave To blank')}</span>
-      <span><b>{t('Two shifts')}</b> {t('Use Hours and Second shift')}</span>
+      <span><b>{t('One day')}</b> {t('Leave column G blank')}</span>
+      <span><b>{t('Two shifts')}</b> {t('Use columns H and I')}</span>
     </div>}
   </section>;
 }
@@ -241,6 +244,22 @@ function SkippedShops({rows,empty}:{rows:SkippedShop[];empty:boolean}) {
   </aside>;
 }
 
+function Impact({groups}:{groups:Group[]}) {
+  const {t}=useHoursUi();
+  const totals=useMemo(()=>{
+    const brands=new Set<string>(),weekly=new Set<string>(),dates=new Set<string>();
+    for(const group of groups){
+      brands.add(group.brandId);
+      for(const shop of group.shops)(group.weekly?weekly:dates).add(shop.shopId);
+    }
+    return [['Brands',brands.size],['Stores',new Set([...weekly,...dates]).size],
+      ['Stores with permanent hours',weekly.size],['Stores with special dates',dates.size]] as const;
+  },[groups]);
+  return <div className="hours-metrics hp-totals">
+    {totals.map(([label,value])=><span key={label}>{t(label)}<strong>{t('{n}',{n:value})}</strong></span>)}
+  </div>;
+}
+
 export default function SpecialHours({taskTypeId}:{taskTypeId:string}) {
   const {t,locale,lang}=useHoursUi();
   const examples=hoursGuide(lang);
@@ -249,56 +268,83 @@ export default function SpecialHours({taskTypeId}:{taskTypeId:string}) {
   const [busy,setBusy] = useState('');
   const [error,setError] = useState('');
   const [file,setFile] = useState<File>();
-  const [preview,setPreview] = useState<Preview>();
+  const [original,setOriginal] = useState<Preview>();
   const [consent,setConsent] = useState(false);
-  const [created,setCreated] = useState<Created[]>();
-  const [filter,setFilter] = useState('');
-  const [onDate,setOnDate] = useState('');
-  const [onlyClosed,setOnlyClosed] = useState(false);
-  const [exceptions,setExceptions] = useState(false);
-  const [page,setPage] = useState(0);
+  const [created,setCreated] = useState<Result>();
+  const [when,setWhen]=useState(initialTiming);
+  const [timed,setTimed]=useState<Preview>();
+  const [timingError,setTimingError]=useState('');
+  const [now,setNow]=useState(()=>Date.now());
+  const anchor=useRef<HTMLElement>(null);
+  const instant=useMemo(()=>when.later?executionTime(when):null,[when]);
+  const validTime=!!instant&&Date.parse(instant)>now;
+  const preview=timed??original;
+  const active=when.later?timed:original;
+  const hasRows=original&&!original.errors&&original.groups.length>0;
+  const timeIssues=when.later?[
+    ...(!when.date||!when.time?[]:!instant?[t('This local time is ambiguous or unavailable. Choose another time.')]:
+      !validTime?[t('Choose a future date and time.')]:timingError?[t(timingError)]:[]),
+    ...(timed?.issues??[]).map(i=>(i.cell==='Schedule'?'':i.cell+' · ')+t(i.message)),
+  ]:[];
+  const allowed=active?.confirmation&&(active.live||active.simulation)&&!active.errors&&
+    (!when.later||(validTime&&active.scheduleAt===instant&&active.timeZone===when.zone));
 
-  const periods = useMemo(()=>preview?.groups.flatMap(group=>
-    group.shops.flatMap(shop=>shop.periods.map(p=>({
-      ...p, brand:group.brand, country:group.country, brandId:group.brandId, name:shop.name, id:shop.shopId,
-      days:countDays(p.start,p.end),
-    })))) ?? [],[preview]);
-  const visible = useMemo(()=>{
-    const q=filter.trim().toLowerCase();
-    return periods.filter(p=>(!onlyClosed || p.hours==='CLOSED') && (!exceptions || p.source==='exception') &&
-      (!onDate || (p.start<=onDate && p.end>=onDate)) &&
-      (!q || [p.brand,p.brandId,p.name,p.id].join(' ').toLowerCase().includes(q)));
-  },[periods,filter,onDate,onlyClosed,exceptions]);
+  useEffect(()=>{if(original||created)anchor.current?.scrollIntoView({block:'start'});},[original,created]);
+  useEffect(()=>{
+    if(!instant||!original?.reviewId||created)return;
+    const ctrl=new AbortController();
+    const expiredTimer=setInterval(()=>{
+      if(Date.parse(instant)<=Date.now()){setNow(Date.now());setConsent(false);clearInterval(expiredTimer);}
+    },1000);
+    const timer=setTimeout(async()=>{
+      if(Date.parse(instant)<=Date.now())return;
+      try {
+        const {data}=await client.post<Preview>(base+'/reviews/'+original.reviewId+'/timing',
+          {scheduleAt:instant,timeZone:when.zone},{signal:ctrl.signal});
+        if(!ctrl.signal.aborted&&data.reviewId===original.reviewId)setTimed(data);
+      } catch(e){
+        const reason=await message(e);
+        if(!ctrl.signal.aborted)setTimingError(reason);
+      }
+    },400);
+    return ()=>{clearTimeout(timer);clearInterval(expiredTimer);ctrl.abort();};
+  },[base,original,instant,when.zone,created]);
 
-  const dateGroups=preview?.groups.filter(group=>!group.weekly)??[];
-  const weeklyGroups=useMemo(()=>preview?.groups.filter(group=>group.weekly)??[],[preview]);
-  async function download() {
+  function changeTime(next:When) {
+    setConsent(false);setWhen(next);setTimed(undefined);setNow(Date.now());setTimingError('');setError('');
+  }
+  function clear(){
+    changeTime(initialTiming);setCreated(undefined);setOriginal(undefined);setFile(undefined);
+  }
+  async function download(body:unknown) {
     if (busy) return;
     setBusy('download');setError('');
     try {
-      await downloadFile(base+'/template','Tequila-Business-Hours.xlsx');
+      await downloadFile(base+'/template','Tequila-Business-Hours.xlsx',body);
     } catch (e) {setError(await message(e));} finally {setBusy('');}
   }
 
   async function review(next: File) {
     if (busy) return;
-    setError('');setFile(next);setPreview(undefined);setFilter('');setOnDate('');setOnlyClosed(false);setExceptions(false);setConsent(false);setPage(0);
+    clear();setFile(next);
     if (!/\.xlsx$/i.test(next.name) || next.size>5*1024*1024) {
       setError('Choose an .xlsx file up to 5 MB.'); return;
     }
     setBusy('review');
     try {
       const form = new FormData();form.append('file',next);
-      setPreview((await client.post<Preview>(base+'/preview',form)).data);
+      setOriginal((await client.post<Preview>(base+'/preview',form)).data);
     } catch(e) {setError(await message(e));} finally {setBusy('');}
   }
 
   async function submit() {
-    if (busy || !file || !consent || !preview?.live || !preview.confirmation || preview.errors) return;
+    if (busy || !file || !consent || !allowed || !active?.confirmation) return;
+    if (when.later && (!instant||Date.parse(instant)<=Date.now())) {changeTime(when);return;}
     setBusy('confirm');setError('');
     try {
-      const form = new FormData();form.append('file',file);form.append('confirmation',preview.confirmation);
-      setCreated((await client.post<{tasks:Created[]}>(base+'/confirm',form)).data.tasks);
+      const form = new FormData();form.append('file',file);form.append('confirmation',active.confirmation);
+      if(when.later&&instant){form.append('scheduleAt',instant);form.append('timeZone',when.zone);}
+      setCreated((await client.post<Result>(base+'/confirm',form)).data);
     } catch(e) {setError(await message(e));setConsent(false);} finally {setBusy('');}
   }
 
@@ -308,29 +354,23 @@ export default function SpecialHours({taskTypeId}:{taskTypeId:string}) {
         <h1>{t('🧪 Business Hours Update')}</h1>
         <p>{t('Use the same Excel file for every brand and store. You can share it directly with merchants.')}</p>
       </div>
-      <button type="button" className="btn btn-primary" disabled={!!busy} onClick={download}>
-        <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>
-        {busy==='download'?t('Preparing…'):t('Download template')}
-      </button>
     </header>
-    {created ? <section className="card" aria-live="polite">
-      <h2>{t('Tasks by brand')}</h2>
+    {created ? <section ref={anchor} className="card hp-anchor" aria-live="polite">
+      <h2>{created.scheduleAt?t('Update scheduled'):t('Tasks by brand')}</h2>
+      {created.scheduleAt&&created.timeZone&&<p><b>{describeTiming(created.scheduleAt,created.timeZone,locale)}</b></p>}
+      {created.simulation&&<p className="hp-sim">{t('Local simulation. Nothing will be sent to DiDi.')}</p>}
       <p>{t('Open a task to review the results for each store.')}</p>
-      {created.map(task=><div className="hours-link" key={task.id}>
-        <Link to={'/tasks/'+task.id}>{task.brand} · {task.weekly?t('Weekly'):t('Special dates')}</Link>
-        <span>{task.activationFailed ? t('Check task activation') : task.blocked ? t('Awaiting brand activation') : t('View task')}</span>
+      {created.tasks.map(task=><div className="hours-link" key={task.id}>
+        <Link to={'/tasks/'+task.id}>{task.brand} · {task.weekly?t('Permanent hours'):t('Special dates')}</Link>
+        <span>{task.activationFailed ? t('Check task activation') : task.blocked ? t('Awaiting brand activation') : task.scheduled?t('Scheduled'):t('View task')}</span>
       </div>)}
-      <button type="button" className="btn btn-ghost" onClick={()=>{setCreated(undefined);setFile(undefined);setPreview(undefined);setConsent(false);}}>{t('New upload')}</button>
+      <button type="button" className="btn btn-ghost hp-again" onClick={clear}>{t('New upload')}</button>
     </section> : <>
-      <section className="card hours-upload">
-        <h2>{t('Fill in the Hours sheet')}</h2>
-        <p>{t('Enter a Shop ID for one store. For the whole brand, enter ALL in Shop ID and add the Brand Name or Brand ID.')}</p>
-        <div className="hours-hints">
-          <div><strong>{t('Weekly hours')}</strong><span>{t('Monday – Friday')}</span><small>{t('Cover all seven days. Use Closed for days off.')}</small></div>
-          <div><strong>{t('Special dates')}</strong><span>2030-12-24</span><small>{t('Leave To blank for one day or add an end date.')}</small></div>
-        </div>
-        <HoursGuides key={taskTypeId+"-guides"} taskTypeId={taskTypeId}/>
-        <BrandExamples key={taskTypeId} base={base}/>
+      <div className="hp-top">
+        <HoursTemplatePicker base={base} busy={!!busy} downloading={busy==='download'} download={download}/>
+        <section className="card hours-upload">
+          <h2><span>2</span>{t('Upload and check')}</h2>
+          <p>{t('Fill in the Hours sheet. Use weekdays for permanent hours or enter dates for special hours.')}</p>
         <input ref={picker} type="file" hidden accept=".xlsx" onChange={e=>{const selected=e.target.files?.[0];e.target.value='';if(selected)void review(selected);}}/>
         <button type="button" className="hours-drop" disabled={!!busy} onClick={()=>picker.current?.click()}
           onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(e.dataTransfer.files[0])void review(e.dataTransfer.files[0]);}}>
@@ -338,66 +378,49 @@ export default function SpecialHours({taskTypeId}:{taskTypeId:string}) {
           <strong>{busy==='review'?t('Checking stores and hours…'):file?.name || t('Upload completed Excel or drop it here')}</strong>
           <small>{file?t('Choose a different file'):t('Excel .xlsx · Up to 5 MB')}</small>
         </button>
-        <p className="hours-preview-note">{t('Uploading only opens a preview. You can combine weekdays and dates on separate rows.')}</p>
-      </section>
-      <aside className="hours-notice" role="note">
-        <strong>{t('Updating existing hours')}</strong> {examples.notice}
-      </aside>
-      {error && <div className="error-banner" role="alert">{t(error)}</div>}
-      {preview && <section className="card hours-review" aria-live="polite">
-        <h2>{t('Review changes')}</h2>
+        <p className="hours-preview-note">{t('Review the calendar before confirming. You can apply the file now or schedule it for later.')}</p>
+
+          <BrandExamples key={taskTypeId} base={base}/>
+          <HoursGuides key={taskTypeId+"-guides"} taskTypeId={taskTypeId}/>
+        </section>
+      </div>
+      {error&&!original && <div className="error-banner" role="alert">{t(error)}</div>}
+      {original && preview && <section ref={anchor} className="card hours-review hp-anchor">
+        <div className="hp-between"><h2><span>3</span>{t('Review changes')}</h2>
+          <button type="button" className="hp-text" disabled={!!busy} onClick={()=>picker.current?.click()}>{t('Choose a different file')}</button>
+        </div>
+        {original.simulation&&<p className="hp-sim">{t('Local simulation. Nothing will be sent to DiDi.')}</p>}
         {preview.ignored>0 && <p>{t(preview.ignored===1?'Skipped {n} row without changes.':'Skipped {n} rows without changes.',{n:preview.ignored})}</p>}
         {!!preview.skippedShops?.length && <SkippedShops rows={preview.skippedShops} empty={!preview.errors && !preview.groups.length}/>}
-      {preview.errors>0 && <div className="hours-errors" role="alert">
-        <strong>{t(preview.errors===1?'Fix {n} error and upload the corrected workbook.':'Fix {n} errors and upload the corrected workbook.',{n:preview.errors})}</strong>
-        {preview.issues.map((issue,i)=><div key={i}><b>{issue.cell}</b> {t(issue.message)}</div>)}
-        {preview.errors>preview.issues.length && <div>{t('Showing the first {n} errors.',{n:preview.issues.length})}</div>}
+      {original.errors>0 && <div className="hours-errors" role="alert">
+        <strong>{t(original.errors===1?'Fix {n} error and upload the corrected workbook.':'Fix {n} errors and upload the corrected workbook.',{n:original.errors})}</strong>
+        {original.issues.map((issue,i)=><div key={i}><b>{issue.cell}</b> {t(issue.message)}</div>)}
+        {original.errors>original.issues.length && <div>{t('Showing the first {n} errors.',{n:original.issues.length})}</div>}
       </div>}
-        {weeklyGroups.length>0 && <div className="hours-result">
-          <h3>{t('Weekly hours')}</h3>
-          <WeeklyReview groups={weeklyGroups} merchant={preview.merchant}/>
-        </div>}
-        {periods.length>0 && <div className="hours-result">
-          <h3>{t('Special dates')}</h3>
-        <div className="hours-metrics">
-          {[[t('Brands'),dateGroups.length],[t('Stores'),dateGroups.reduce((n,g)=>n+g.shops.length,0)],
-            [t('Periods'),periods.length],[t('Exceptions'),periods.filter(p=>p.source==='exception').length],
-            [t('Closed periods'),periods.filter(p=>p.hours==='CLOSED').length]].map(([label,value])=>
-            <span key={label}>{label}<strong>{value.toLocaleString(locale)}</strong></span>)}
-        </div>
-        <p>{t('Special dates replace weekly hours for the dates shown. Store rows take priority over brand rows.')}</p>
-        <div className="hours-tools">
-          <input className="form-input" type="search" placeholder={t('Search by name, Shop ID or Brand ID')} aria-label={t('Search special hours')} value={filter} onChange={e=>{setFilter(e.target.value);setPage(0);}}/>
-          <label>{t('On date')} <input type="date" className="form-input" lang={lang} value={onDate} onChange={e=>{setOnDate(e.target.value);setPage(0);}}/></label>
-          <label><input type="checkbox" checked={onlyClosed} onChange={e=>{setOnlyClosed(e.target.checked);setPage(0);}}/> {t('Closures only')}</label>
-          <label><input type="checkbox" checked={exceptions} onChange={e=>{setExceptions(e.target.checked);setPage(0);}}/> {t('Exceptions only')}</label>
-        </div>
-        <div className="hours-table"><table aria-label={t('Special changes')}>
-          <thead><tr><th>{t('Row')}</th><th>{t('Source')}</th><th>{t('Brand Name')}</th><th>{t('Store / Shop ID')}</th><th>{t('Dates')}</th><th>{t('Days')}</th><th>{t('Hours')}</th></tr></thead>
-          <tbody>{visible.slice(page*PAGE,(page+1)*PAGE).map(p=>
-            <tr key={p.id+'-'+p.start}>
-              <td>{p.sourceRow}</td><td className={p.source==='exception'?'hours-exception':''}>{{brand:t('Brand'),shop:t('Store'),exception:t('Exception')}[p.source]}</td>
-              <td>{p.brand} ({p.country})<small>{p.brandId}</small></td><td>{p.name || '—'}<small>{p.id}</small></td>
-              <td>{p.start}{p.start!==p.end && <small>{t('to')} {p.end}</small>}</td><td>{p.days}</td>
-              <td className={p.hours==='CLOSED'?'closed':''}>{p.hours.split(',').map(shift=><div key={shift}>{shift==='CLOSED'?t('Closed'):shift==='00:00-24:00'?t('Open 24 hours'):shift}</div>)}</td>
-            </tr>)}
-            {!visible.length && <tr><td colSpan={7}>{t('No matching periods')}</td></tr>}</tbody>
-        </table></div>
-        {visible.length>PAGE && <div className="hours-pager">
-          <button type="button" className="btn btn-ghost" disabled={!page} onClick={()=>setPage(page-1)}>{t('Previous')}</button>
-          {t('Page {n} of {total}',{n:page+1,total:Math.ceil(visible.length/PAGE)})}
-          <button type="button" className="btn btn-ghost" disabled={(page+1)*PAGE>=visible.length} onClick={()=>setPage(page+1)}>{t('Next')}</button>
-        </div>}
-        </div>}
-        {!preview.errors && preview.groups.length>0 && <div className="hours-confirm">
-          {preview.live ? <>
-            <label><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/> {t('I confirm all replacements, including closures and rows hidden by filters.')}</label>
-            <button type="button" className="btn btn-primary" disabled={!!busy || !consent} onClick={submit}>{busy==='confirm'?t('Creating tasks…'):t('Create tasks and send to DiDi')}</button>
-          </> : <strong>{t('Preview only. No tasks will be created or changes sent to DiDi.')}</strong>}
-        </div>}
-    </section>}
+
+        {hasRows&&<>
+          <Impact groups={preview.groups}/>
+          <aside className="hours-notice hp-warning" role="note">
+            <strong>{t('Updating existing hours')}</strong> {examples.notice}
+          </aside>
+          <HoursTiming now={now} value={when} onChange={changeTime} disabled={!!busy} scheduleAt={instant}
+            pending={validTime&&!timed&&!timingError} errors={timeIssues}/>
+          {original.live&&when.later&&<p className="hours-notice">{t('Tequila checks scheduled updates every 5 minutes. A request for 09:02 can start at 09:05.')}</p>}
+          <HoursCalendar groups={preview.groups} effectiveFrom={when.later&&validTime?when.date:undefined}/>
+          <HoursDetails preview={preview}/>
+          <div className="hours-confirm">
+            {original.live||original.simulation ? <>
+              <label><input type="checkbox" checked={consent} disabled={!!busy||!allowed} onChange={e=>setConsent(e.target.checked)}/> {t('I confirm all replacements, including closures and rows hidden by filters.')}</label>
+              <button type="button" className="btn btn-primary" disabled={!!busy || !consent || !allowed} onClick={submit}>
+                {busy==='confirm'?t('Creating tasks…'):original.simulation?t(when.later?'Schedule simulation':'Run simulation'):t(when.later?'Schedule update':'Create tasks and send to DiDi')}
+              </button>
+            </> : <strong>{t('Preview only. No tasks will be created or changes sent to DiDi.')}</strong>}
+          </div>
+        </>}
+        {error && <div className="error-banner" role="alert">{t(error)}</div>}
+      </section>}
     </>}
-    <HoursNotice key={taskTypeId} taskTypeId={taskTypeId} revision={preview}/>
+    <HoursNotice key={taskTypeId} taskTypeId={taskTypeId} revision={original}/>
     <details className="hours-reference">
       <summary>{t('Examples and common errors')}</summary>
       <HoursExamples/>
