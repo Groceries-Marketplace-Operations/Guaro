@@ -69,6 +69,7 @@ function validationService(label: 'Shop Logo' | 'Shop Head Image') {
     prisma as never,
     { canAccess: async () => true } as never,
     { can: async () => true } as never,
+    {} as never,
   );
 }
 

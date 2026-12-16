@@ -14,6 +14,10 @@ import { FileIntegrationsModule } from '../file-integrations/file-integrations.m
 // Register all concrete handler implementations
 import './handlers/index';
 
+// The hours pilot handles rate-limited reads internally. Never replay an uncertain write.
+const handlerJobOptions = (jobId: string, name: string) =>
+  name === 'schedule_update_business_hours' ? { jobId, attempts: 1 } : { jobId };
+
 @Module({
   imports: [
     BullModule.forRootAsync({
@@ -56,7 +60,7 @@ export class QueueModule implements OnModuleInit {
           return this.queue.add(
             'run-handler',
             { stepInstanceId, handlerName: handler.name, taskId },
-            { jobId: stepInstanceId },
+            handlerJobOptions(stepInstanceId, handler.name),
           );
         })
         .catch((err) => console.error('Queue emit error:', err));
@@ -81,7 +85,7 @@ export class QueueModule implements OnModuleInit {
       await this.queue.add(
         'run-handler',
         { stepInstanceId, handlerName: handler.name, taskId },
-        { jobId: recoveryJobId },
+        handlerJobOptions(recoveryJobId, handler.name),
       );
       return true;
     };

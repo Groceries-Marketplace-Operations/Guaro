@@ -1,0 +1,189 @@
+{
+  "notice": "A weekly update replaces the full weekly schedule. A special date replaces all shifts for that date only. Include every shift you want to keep.",
+  "updates": [
+    ["Special hours","If June 20 has 08:00-13:00,15:00-20:00 and the next request sends only 09:00-14:00 for June 20, the evening shift is removed."],
+    ["Keep both shifts","To keep the evening shift when changing the morning hours, send 09:00-14:00,15:00-20:00 together in the new request."],
+    ["Regular hours","Weekdays define regular hours. Send the complete week, including closed days. Store exceptions can use the other weekdays from an ALL row in the same file."],
+    ["Within one file","A store overrides ALL for the same day. Do not repeat a weekday or overlap dates for the same store or brand."]
+  ],
+  "headers": ["Brand Name","Brand ID","Shop ID","Store Name","Start Date or Weekday","End Date or Weekday","Opening Hours","Additional Hours (Optional)"],
+  "groups": [
+    {
+      "label": "Weekly hours",
+      "title": "One store, Monday through Sunday",
+      "tip": "Choose weekdays in columns F and G. The store opens twice on weekdays, has a shorter Saturday and closes on Sunday.",
+      "rows": [
+        ["North Market","1000000000000000001","5700000000000000001","Central","Monday","Friday","08:00-13:00","15:00-20:00"],
+        ["North Market","1000000000000000001","5700000000000000001","Central","Saturday","","09:00-17:00",""],
+        ["North Market","1000000000000000001","5700000000000000001","Central","Sunday","","Closed",""]
+      ],
+      "note": "For one day, leave column G blank. Every weekly schedule needs at least one open day."
+    },
+    {
+      "label": "Store exceptions",
+      "title": "Weekly hours for one brand with a store exception",
+      "tip": "ALL sets the week for North Market. Central follows the brand Monday through Saturday and opens on Sunday.",
+      "rows": [
+        ["North Market","1000000000000000001","ALL","","Monday","Saturday","08:00-20:00",""],
+        ["North Market","1000000000000000001","ALL","","Sunday","","Closed",""],
+        ["North Market","1000000000000000001","5700000000000000001","Central","Sunday","","09:00-14:00",""]
+      ],
+      "note": "A store row takes priority on the weekdays it covers. The other days come from the brand row in this file."
+    },
+    {
+      "label": "30 days",
+      "title": "One month with store exceptions",
+      "tip": "North Market uses one row for all 30 days in June. Central closes on June 15 and opens twice on June 20.",
+      "note": "Central follows brand hours on the other days. A store exception wins even if its row comes before the brand row.",
+      "rows": [
+        ["North Market","1000000000000000001","ALL","","2030-06-01","2030-06-30","08:00-18:00",""],
+        ["North Market","","5700000000000000001","Central","2030-06-15","","CLOSED",""],
+        [
+          "",
+          "",
+          "5700000000000000001",
+          "Central",
+          "2030-06-20",
+          "",
+          "08:00-13:00",
+          "15:00-20:00"
+        ]
+      ]
+    },
+    {
+      "label": "One store",
+      "title": "A day, a period or a closure",
+      "tip": "Use a Shop ID for one store. Brand and store names are optional and must match the catalog. No change skips a row.",
+      "note": "Leave column G blank for one day. No change skips the last row. Choose Closed to mark a closure.",
+      "rows": [
+        [
+          "",
+          "",
+          "5700000000000000001",
+          "",
+          "2030-07-01",
+          "",
+          "09:00-19:00",
+          ""
+        ],
+        ["North Market","","5700000000000000001","Central","2030-07-02","2030-07-08","07:30-20:30",""],
+        [
+          "",
+          "1000000000000000001",
+          "5700000000000000001",
+          "",
+          "2030-07-09",
+          "2030-07-10",
+          "CLOSED",
+          ""
+        ],
+        ["North Market","1000000000000000001","5700000000000000002","Park","2030-07-09","2030-07-09","10:00-15:00",""],
+        ["North Market","1000000000000000001","5700000000000000002","Park","2030-07-11","","No change",""]
+      ]
+    },
+    {
+      "label": "Entire brands",
+      "title": "Several brands in one workbook",
+      "tip": "Use ALL for every integrated or online store in a brand. Enter the exact Brand Name, Brand ID or both.",
+      "note": "Use Brand ID for names shared by multiple brands. Park opens on August 3 even though the other North Market stores are closed.",
+      "rows": [
+        ["Sun Pharmacy","","ALL","","2030-08-01","2030-08-07","00:00-24:00",""],
+        [
+          "",
+          "1000000000000000003",
+          "ALL",
+          "",
+          "2030-08-01",
+          "2030-08-07",
+          "08:00-18:00",
+          ""
+        ],
+        ["North Market","1000000000000000001","ALL","","2030-08-03","","CLOSED",""],
+        ["North Market","","5700000000000000002","Park","2030-08-03","","09:00-13:00",""]
+      ]
+    },
+    {
+      "label": "Split shifts",
+      "title": "Two or more shifts on the same day",
+      "tip": "Enter the first shift in Opening Hours (H) and the rest in Additional Hours (I). Separate additional shifts with commas. Central takes a break from 13:00 to 15:00.",
+      "note": "A range repeats every shift each day, including weekends. Never enter two rows for the same store on the same day.",
+      "rows": [
+        ["North Market","","5700000000000000001","Central","2030-09-01","","08:00-13:00","15:00-20:00"],
+        ["Sun Pharmacy","1000000000000000002","ALL","","2030-09-02","2030-09-08","07:00-12:00","14:00-22:00"],
+        ["Sun Pharmacy","","5700000000000000003","West","2030-09-04","","08:00-12:00","13:00-17:00"],
+        ["Lake Foods","","5700000000000000004","Harbor","2030-09-10","","06:00-09:00","12:00-15:00,18:00-22:00"]
+      ]
+    },
+    {
+      "label": "Overnight",
+      "title": "Midnight and 24-hour stores",
+      "tip": "Split an overnight shift at midnight. The first two rows keep Central open from 20:00 on October 1 until 02:00 on October 2.",
+      "note": "Use 24:00 to end a shift at midnight and 00:00 to start the next one. Include any other shifts for that day on the same row.",
+      "rows": [
+        ["North Market","","5700000000000000001","Central","2030-10-01","","20:00-24:00",""],
+        ["North Market","","5700000000000000001","Central","2030-10-02","","00:00-02:00","09:00-18:00"],
+        ["Sun Pharmacy","","5700000000000000003","West","2030-10-03","","00:00-24:00",""],
+        ["Lake Foods","","5700000000000000004","Harbor","2030-10-05","2030-10-07","00:00-24:00",""]
+      ]
+    },
+    {
+      "label": "Holidays",
+      "title": "Holidays and year-end hours",
+      "tip": "Use separate rows for holidays with different hours. Days between the listed dates keep their usual schedules.",
+      "note": "A store may override part of a brand period. Central opens for a shorter day on December 31 and follows the brand on January 1.",
+      "rows": [
+        ["North Market","1000000000000000001","ALL","","2030-12-24","","08:00-15:00",""],
+        ["North Market","1000000000000000001","ALL","","2030-12-25","","CLOSED",""],
+        ["North Market","1000000000000000001","ALL","","2030-12-31","2031-01-01","10:00-17:00",""],
+        ["North Market","","5700000000000000001","Central","2030-12-31","","10:00-14:00",""],
+        ["Sun Pharmacy","","5700000000000000003","West","2030-12-25","","08:00-12:00","16:00-20:00"]
+      ]
+    },
+    {
+      "label": "Date ranges",
+      "title": "Adjacent periods, gaps and leap years",
+      "tip": "The period includes both dates in columns F and G. Use another row to change the hours, skip dates or schedule a separate weekend.",
+      "note": "The last period includes February 29. A weekend range affects only those dates and does not repeat automatically.",
+      "rows": [
+        ["Lake Foods","","5700000000000000004","Harbor","2031-04-01","2031-04-15","08:00-16:00",""],
+        ["Lake Foods","","5700000000000000004","Harbor","2031-04-16","2031-04-30","09:00-19:00",""],
+        ["North Market","","5700000000000000002","Park","2031-05-03","2031-05-04","10:00-15:00",""],
+        ["North Market","","5700000000000000002","Park","2031-05-10","2031-05-11","10:00-15:00",""],
+        ["Sun Pharmacy","","5700000000000000003","West","2032-02-28","2032-03-01","09:00-18:00",""]
+      ]
+    }
+  ],
+  "errors": [
+    ["Missing weekday","Cover Monday to Sunday for each weekly schedule. Store exceptions can inherit the remaining weekdays from an ALL row in the same file."],
+    ["Mixed dates and days","Use weekdays together or dates together on a row. Never mix a weekday and a date on the same row."],
+    ["No Shop ID","Use a 19-digit Shop ID for one store or type ALL for a brand. A blank ID never selects all stores."],
+    ["Shop ID not found","Tequila skips rows with a 19-digit Shop ID missing from the catalog. Review the skipped cells in the preview. Other valid stores can still receive updates."],
+    ["Rounded IDs","Format ID cells as Text before pasting. If Excel already rounded an ID, copy it again from Tequila."],
+    ["Duplicate brand names","Use Brand ID to distinguish brands with the same name. Leave Store Name empty on ALL rows."],
+    ["Mismatched names","Use the exact catalog names or remove the optional names. Check that the store belongs to the selected brand."],
+    ["Unavailable stores","Use an assigned brand with an active integration. Check the store status and your permissions."],
+    ["Invalid dates","Enter a valid date as YYYY-MM-DD or an Excel date. Check the year. The current date is based on Mexico City time."],
+    ["Reversed dates","The end date in column G must be on or after the start date in column F. Leave G blank for a single date or weekday."],
+    ["Overlapping dates","Do not overlap two periods for the same store or two ALL periods for the same brand. Store exceptions may overlap ALL."],
+    ["Overlapping shifts","08:00-13:00,12:00-18:00 overlaps. Use 08:00-13:00,14:00-18:00 for a one-hour break."],
+    ["Overnight shifts","Split 20:00-02:00 across two dates. Enter 20:00-24:00 on day one and 00:00-02:00 on day two."],
+    ["Closed or empty","Use Closed for a day off. No change skips the row. Leave an entire row blank when it is not needed."],
+    ["Extra columns","Keep all eight headers in row 7. Enter changes only on the Hours sheet. Paste plain values and avoid formulas."],
+    ["Large files","Split by brand if needed. Use up to 5 MB, 20,000 rows, 20,000 stores, 366 days per store and 100,000 resulting periods."]
+  ],
+  "days": ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"],
+  "complete": [
+    ["North Market","1000000000000000001","ALL","","Monday","Friday","08:00-18:00",""],
+    ["North Market","1000000000000000001","ALL","","Saturday","","09:00-15:00",""],
+    ["North Market","1000000000000000001","ALL","","Sunday","","Closed",""],
+    ["North Market","1000000000000000001","5700000000000000001","Central","Sunday","","09:00-13:00","15:00-19:00"],
+    ["North Market","1000000000000000001","5700000000000000002","Park","Monday","Friday","07:00-12:00","13:00-20:00"],
+    ["Sun Pharmacy","1000000000000000002","ALL","","Monday","Sunday","Open 24 hours",""],
+    ["Sun Pharmacy","1000000000000000002","5700000000000000003","West","Saturday","Sunday","09:00-20:00",""],
+    ["North Market","1000000000000000001","ALL","","2030-12-01","2030-12-30","08:00-20:00",""],
+    ["North Market","1000000000000000001","5700000000000000001","Central","2030-12-24","","08:00-12:00","13:00-16:00"],
+    ["North Market","1000000000000000001","ALL","","2030-12-31","","08:00-14:00",""],
+    ["North Market","1000000000000000001","ALL","","2031-01-01","","Closed",""],
+    ["Sun Pharmacy","1000000000000000002","5700000000000000003","West","2030-12-31","2031-01-01","10:00-18:00",""]
+  ]
+}
