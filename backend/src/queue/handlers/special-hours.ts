@@ -99,6 +99,11 @@ export async function runSpecialHours(ctx: HandlerContext, filename: string, exp
   }
 }
 
+async function claimHoursFile(path:string) {
+  try { await unlink(path); }
+  catch { throw new Error('Could not claim this hours task. Check its status before uploading again.'); }
+}
+
 async function applyHours(ctx: HandlerContext, path: string, simulation: boolean, expectedWeekly?: boolean) {
   let group: (HoursGroup | WeeklyGroup) & {simulation?:true;scheduleAt?:string;timeZone?:string};
   try {
@@ -133,15 +138,8 @@ async function applyHours(ctx: HandlerContext, path: string, simulation: boolean
     throw new Error('The stores or linked application changed. Upload the file again.');
   }
 
-  const failedShops: Array<{shopId:string;rows:number[];error:string}> = [];
-  let unchanged = 0;
-  // Consume the validated execution file exactly once. Even a stalled worker recovery
-  // cannot repeat a POST if the first worker stops after sending it. The original
-  // workbook is held separately for review.
-  try { await unlink(path); }
-  catch { throw new Error('Could not claim this hours task. Check its status before uploading again.'); }
-
   if (simulation) {
+    await claimHoursFile(path);
     const today = todayInMexico();
     for (const shop of group.shops) {
       if ('week' in shop) {
@@ -158,7 +156,15 @@ async function applyHours(ctx: HandlerContext, path: string, simulation: boolean
     return {simulation:true, total, simulated:total, success:0, unchanged:0, failed:0, failedShops:[]};
   }
 
+  // Only live executions reach the existing DiDi client and its credentials.
+  const failedShops: Array<{shopId:string;rows:number[];error:string}> = [];
+  let unchanged = 0;
   const secret = app.appSecret;
+  // Consume the validated execution file exactly once. Even a stalled worker recovery
+  // cannot repeat a POST if the first worker stops after sending it. The original
+  // workbook is held separately for review.
+  await claimHoursFile(path);
+
   const throttled = new Map<number,string>();
   let retryAfter = 0;
   const visit = async (i: number, retryToken?: string) => {
