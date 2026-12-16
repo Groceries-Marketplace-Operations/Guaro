@@ -101,6 +101,8 @@ export interface HandlerContext {
       appSecret: string;
     } | null;
   } | null;
+  /** Guard against a store moving or being removed after a bulk hours preview. */
+  hoursScopeValid?: boolean;
   /** Stores snapshotted when the task was created. */
   targetShops: Array<{
     id: string;
@@ -229,7 +231,7 @@ export class HandlerProcessor extends WorkerHost {
         brand: {
           include: {
             application: {
-              select: { id: true, appId: true, appName: true, appSecret: true },
+              select: { id: true, appId: true, appName: true, appSecret: true, deletedAt: true },
             },
           },
         },
@@ -242,7 +244,8 @@ export class HandlerProcessor extends WorkerHost {
         },
         taskShops: {
           include: {
-            shop: { select: { id: true, shopId: true, appShopId: true, name: true, city: true } },
+            shop: { select: { id: true, shopId: true, appShopId: true, name: true, city: true,
+              deletedAt: true, brandId: true, status: true } },
           },
         },
       },
@@ -300,7 +303,11 @@ export class HandlerProcessor extends WorkerHost {
       taskId,
       formValues,
       brand,
-      targetShops: (task?.taskShops ?? []).map(target => target.shop),
+      hoursScopeValid: !!rawBrand && !rawBrand.deletedAt && !rawBrand.application?.deletedAt
+        && task?.taskShops.every(({shop}) => shop.brandId === rawBrand.id && !shop.deletedAt
+          && (shop.status === 'integrated' || shop.status === 'online')),
+      targetShops: (task?.taskShops ?? []).map(({shop: {id, shopId, appShopId, name, city}}) =>
+        ({id, shopId, appShopId, name, city})),
       menuCategories,
       field: (label) => formValues.find((f) => f.label === label)?.valor ?? null,
       addNote: (text: string) => { noteLines.push(text); },

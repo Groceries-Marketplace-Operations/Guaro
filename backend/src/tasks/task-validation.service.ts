@@ -1,5 +1,6 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { FormFieldTipo } from '@prisma/client';
+import { HoursReviewService } from './special-hours-review.service';
 import * as ExcelJS from 'exceljs';
 import { readFile, unlink } from 'fs/promises';
 import { extname } from 'path';
@@ -286,6 +287,9 @@ function formatExamples(
           second?.name ? `app_shop_id real: ${second.name}` : 'Ejemplo usando app_shop_id',
         ],
         notes: [
+          { en: 'Each successful weekly update replaces the previous hours for the same store and weekdays. Include all seven days and every shift you want to keep.',
+            es: 'Cada actualización semanal exitosa sustituye los horarios anteriores de la misma tienda para los mismos días de la semana. Incluye los siete días y todos los turnos que quieras conservar.',
+            zh: '每次成功更新都会替换同一门店对应星期的原有营业时间。请提交一周七天的安排和所有需要保留的时段。' },
           { es: 'La primera columna acepta un shop_id o un app_shop_id por fila.', en: 'The first column accepts either a shop_id or an app_shop_id on each row.', zh: '每行第一列可以填写 shop_id 或 app_shop_id。' },
           { es: 'Cada fila debe conservar las siete columnas de Monday a Sunday.', en: 'Every row must keep all seven columns from Monday through Sunday.', zh: '每行必须保留从 Monday 到 Sunday 的全部七列。' },
           { es: 'Debe existir al menos un día abierto; una fila con los siete días cerrados se rechaza.', en: 'At least one day must be open; a row with all seven days closed is rejected.', zh: '至少必须有一天营业；七天全部关闭的行将被拒绝。' },
@@ -327,6 +331,9 @@ function formatExamples(
           second?.name ? `app_shop_id real: ${second.name}` : 'Ejemplo usando app_shop_id',
         ],
         notes: [
+          { en: 'Each successful update replaces all earlier shifts for the same store and dates. Include every shift you want to keep.',
+            es: 'Cada actualización exitosa sustituye todos los turnos anteriores de la misma tienda para las mismas fechas. Incluye todos los turnos que quieras conservar.',
+            zh: '每次成功更新都会替换同一门店相同日期的全部原有时段。请提交所有需要保留的时段。' },
           { es: 'La primera columna acepta un shop_id o un app_shop_id por fila.', en: 'The first column accepts either a shop_id or an app_shop_id on each row.', zh: '每行第一列可以填写 shop_id 或 app_shop_id。' },
           { es: 'Después agrega pares Date / Schedule. Puedes repetir tantos pares como necesites en la misma fila.', en: 'Then add Date / Schedule pairs. Repeat as many pairs as needed on the same row.', zh: '然后添加 Date / Schedule 配对；同一行可按需重复任意数量的配对。' },
           { es: 'La fecha puede ser una celda de fecha de Excel o texto YYYY-MM-DD.', en: 'The date may be an Excel date cell or YYYY-MM-DD text.', zh: '日期可以是 Excel 日期单元格，也可以是 YYYY-MM-DD 格式的文本。' },
@@ -362,6 +369,7 @@ export class TaskValidationService {
     private prisma: PrismaService,
     private sectionAccess: SectionAccessService,
     private permissionAccess: PermissionAccessService,
+    private readonly hoursReview: HoursReviewService,
   ) {}
 
   async assertTaskTypeAccess(taskTypeId: string, user: JwtUser) {
@@ -559,6 +567,15 @@ export class TaskValidationService {
       return response;
     }
 
+    if (handlerName === 'schedule_update_dates' || handlerName === 'schedule_update_permanent') {
+      try {
+        await this.hoursReview.save(taskTypeId, user, handlerName === 'schedule_update_dates' ? 'Single brand' : 'Weekly',
+          file.originalname, await readFile(file.path));
+      } catch (error) {
+        await unlink(file.path).catch(() => undefined);
+        throw error;
+      }
+    }
     return { ...response, tempPath: file.filename };
   }
 

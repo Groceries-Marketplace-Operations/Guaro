@@ -200,6 +200,9 @@ export class TasksService {
     if (!taskType || taskType.deletedAt || taskType.active === false) {
       throw new NotFoundException('TaskType not found');
     }
+    if (taskType.stepDefinitions.some(step=>step.handler?.name==='schedule_update_business_hours')) {
+      throw new BadRequestException('Use the business hours preview and confirm the reviewed stores.');
+    }
     await validateTaskFormValues(taskType.formFields, dto.formValues);
 
     const isScheduled = !!dto.scheduledStart;
@@ -244,65 +247,9 @@ export class TasksService {
       if (!categoryCount) throw new BadRequestException('Configure the brand menu categories before creating this task');
     }
 
-    const taskResult = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.task.create({
-        data: {
-          taskTypeId: dto.taskTypeId,
-          brandId: resolvedBrandId,
-          createdById,
-          status: isScheduled ? TaskStatus.scheduled : TaskStatus.pending,
-          priority: taskType.defaultPriority,
-          scheduledStart: dto.scheduledStart ? new Date(dto.scheduledStart) : null,
-          scheduledEnd: dto.scheduledEnd ? new Date(dto.scheduledEnd) : null,
-        },
-      });
-
-      // StepInstances — create bpoCount instances for fixed/manual, 1 for others
-      if (taskType.stepDefinitions.length > 0) {
-        await tx.stepInstance.createMany({
-          data: taskType.stepDefinitions.flatMap((sd) => {
-            const count =
-              sd.assignmentStrategy === 'fixed' || sd.assignmentStrategy === 'manual'
-                ? (sd.bpoCount ?? 1)
-                : 1;
-            return Array.from({ length: count }, () => ({
-              taskId: created.id,
-              stepDefinitionId: sd.id,
-            }));
-          }),
-        });
-      }
-
-      // FormValues
-      if (dto.formValues?.length) {
-        await tx.formValue.createMany({
-          data: dto.formValues.map(({ value, ...fv }) => ({ taskId: created.id, ...fv, valor: value })),
-        });
-      }
-
-      // TaskShops
-      if (resolvedShopIds.length) {
-        await tx.taskShop.createMany({
-          data: resolvedShopIds.map((shopId) => ({ taskId: created.id, shopId })),
-        });
-      }
-
-      const brand = resolvedBrandId ? await tx.brand.findUnique({
-        where: { id: resolvedBrandId },
-        select: { id: true, country: true, kaType: true, createdAt: true },
-      }) : null;
-      const onboarding = this.storeOnboardingLifecycle
-        ? await this.storeOnboardingLifecycle.registerTaskAtCreation(tx, {
-          taskId: created.id,
-          taskTypeId: created.taskTypeId,
-          createdAt: created.createdAt,
-          scheduledStart: created.scheduledStart,
-          createdById,
-          brand,
-        })
-        : { blockedByBrand: false };
-      return { created, onboarding };
-    });
+    const taskResult = await this.prisma.$transaction(tx =>
+      this.persistTask(tx, taskType, dto, createdById, resolvedBrandId, resolvedShopIds),
+    );
     const task = taskResult.created;
 
     // Activate first step(s) if not scheduled — advanceTask handles multiple bpoCount instances
@@ -311,6 +258,76 @@ export class TasksService {
     }
 
     return this.findOne(task.id);
+  }
+
+  // Also used by a validated multi-brand import. Dispatch is always after COMMIT.
+  async persistTask(
+    tx: Prisma.TransactionClient,
+    taskType: { defaultPriority: TaskPriority; stepDefinitions: Array<{
+      id: string; assignmentStrategy: string; bpoCount: number | null;
+    }> },
+    dto: CreateTaskDto, createdById: string, resolvedBrandId: string | null, resolvedShopIds: string[],
+    taskId?: string,
+  ) {
+    const isScheduled = !!dto.scheduledStart;
+    const created = await tx.task.create({
+      data: {
+        ...(taskId ? {id: taskId} : {}),
+        taskTypeId: dto.taskTypeId,
+        brandId: resolvedBrandId,
+        createdById,
+        status: isScheduled ? TaskStatus.scheduled : TaskStatus.pending,
+        priority: taskType.defaultPriority,
+        scheduledStart: dto.scheduledStart ? new Date(dto.scheduledStart) : null,
+        scheduledEnd: dto.scheduledEnd ? new Date(dto.scheduledEnd) : null,
+      },
+    });
+
+    // StepInstances — create bpoCount instances for fixed/manual, 1 for others
+    if (taskType.stepDefinitions.length > 0) {
+      await tx.stepInstance.createMany({
+        data: taskType.stepDefinitions.flatMap((sd) => {
+          const count =
+            sd.assignmentStrategy === 'fixed' || sd.assignmentStrategy === 'manual'
+              ? (sd.bpoCount ?? 1)
+              : 1;
+          return Array.from({ length: count }, () => ({
+            taskId: created.id,
+            stepDefinitionId: sd.id,
+          }));
+        }),
+      });
+    }
+
+    // FormValues
+    if (dto.formValues?.length) {
+      await tx.formValue.createMany({
+        data: dto.formValues.map(({ value, ...fv }) => ({ taskId: created.id, ...fv, valor: value })),
+      });
+    }
+
+    // TaskShops
+    if (resolvedShopIds.length) {
+      await tx.taskShop.createMany({
+        data: resolvedShopIds.map((shopId) => ({ taskId: created.id, shopId })),
+      });
+    }
+
+    const brand = resolvedBrandId ? await tx.brand.findUnique({
+      where: { id: resolvedBrandId },
+      select: { id: true, country: true, kaType: true, createdAt: true },
+    }) : null;
+    const onboarding = this.storeOnboardingLifecycle
+      ? await this.storeOnboardingLifecycle.registerTaskAtCreation(tx, {
+        taskId: created.id,
+        taskTypeId: created.taskTypeId,
+        createdAt: created.createdAt,
+        scheduledStart: created.scheduledStart,
+        createdById,
+        brand,
+      })
+      : { blockedByBrand: false };
+    return { created, onboarding };
   }
 
   async updatePriority(id: string, priority: TaskPriority, user: JwtUser) {

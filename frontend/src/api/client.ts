@@ -14,6 +14,8 @@ client.interceptors.request.use((config) => {
   const token = localStorage.getItem('token');
   if (token) config.headers.Authorization = `Bearer ${token}`;
   const method = config.method?.toUpperCase() ?? 'GET';
+  // This upload only validates a workbook. Task creation requires a separate confirmation.
+  if (method === 'POST' && /\/tasks\/special-hours\/[^/]+\/preview\/?(?:\?|$)/.test(config.url ?? '')) return config;
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
     const mutation = mutationDescription(method, config.url ?? '');
     (config as typeof config & MascotRequestConfig).__mascotMutation = mutation;

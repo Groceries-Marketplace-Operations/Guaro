@@ -9,6 +9,7 @@ import { useT } from '../../i18n';
 import type { TaskType, FormField, Brand, Shop, FileValidationResult } from '../../types';
 import { downloadTaskTemplate } from '../../utils/downloadTaskTemplate';
 import './new-task.css';
+import SpecialHours from './SpecialHours';
 
 type ApiError = { response?: { data?: { message?: string | string[] } } };
 function errMsg(ex: unknown) {
@@ -983,6 +984,8 @@ export default function NewTaskPage() {
   }).map(f => f.label);
   const fileFields = fields.filter(f => f.tipo === 'file');
   const validFiles = fileFields.filter(f => !!(formValues[f.id] as FileFieldValue | undefined)?.tempPath).length;
+  const hoursHandler = selectedTT?.stepDefinitions?.length===1 ? selectedTT.stepDefinitions[0].handler?.name : undefined;
+  const supportsBulkHours = hoursHandler==='schedule_update_business_hours';
 
   return (
     <>
@@ -1056,6 +1059,8 @@ export default function NewTaskPage() {
               <h1>{t('pages.newTask.selectPrompt')}</h1>
               <p>{t('pages.newTask.selectPromptHint')}</p>
             </div>
+          ) : supportsBulkHours ? (
+            <SpecialHours key={selectedTT.id} taskTypeId={selectedTT.id} />
           ) : (
             <div className="new-task-workspace">
               <div className="new-task-form-column">

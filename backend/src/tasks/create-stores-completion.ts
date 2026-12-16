@@ -324,7 +324,9 @@ function countXmlStartTags(content: Buffer, tagName: string, maximum: number, en
  * Bounds the ZIP work before ExcelJS sees it. XLSX is a ZIP container and a
  * small compressed upload can otherwise expand to an unbounded amount of RAM.
  */
-export function inspectXlsxArchive(content: Buffer) {
+export function inspectXlsxArchive(content: Buffer, limits = {
+  rows: MAX_XLSX_MATERIALIZED_ROWS, cells: MAX_XLSX_CONTENT_CELLS,
+}) {
   const endOffset = findEndOfCentralDirectory(content);
   if (
     (endOffset >= 20 && content.readUInt32LE(endOffset - 20) === ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR)
@@ -499,10 +501,10 @@ export function inspectXlsxArchive(content: Buffer) {
       if (worksheetEntryCount > MAX_XLSX_WORKSHEETS) {
         invalidWorkbook(`XLSX package has more than ${MAX_XLSX_WORKSHEETS} worksheet entries`);
       }
-      countXmlStartTags(uncompressedData, 'row', MAX_XLSX_MATERIALIZED_ROWS, entryName);
-      countXmlStartTags(uncompressedData, 'c', MAX_XLSX_CONTENT_CELLS, entryName);
+      countXmlStartTags(uncompressedData, 'row', limits.rows, entryName);
+      countXmlStartTags(uncompressedData, 'c', limits.cells, entryName);
     } else if (comparableName === 'xl/sharedstrings.xml') {
-      countXmlStartTags(uncompressedData, 'si', MAX_XLSX_CONTENT_CELLS, entryName);
+      countXmlStartTags(uncompressedData, 'si', limits.cells, entryName);
     }
 
     localRanges.push({ start: localHeaderOffset, end: dataEnd, name: entryName });
