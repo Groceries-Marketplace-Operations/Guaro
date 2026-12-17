@@ -8,6 +8,7 @@ export class SftpScheduleDto {
 }
 
 export class SftpApiDto {
+  @IsOptional() @IsIn(['America/Mexico_City', 'America/Bogota', 'America/Costa_Rica']) timeZone?: string;
   @IsUUID() brandId!: string;
   @IsUUID() applicationId!: string;
   @IsUUID() sftpApplicationId!: string;

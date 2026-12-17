@@ -119,7 +119,7 @@ export class FileIntegrationsController {
         },
         sftpApiRules: {
           select: { id: true, active: true, fileRegex: true, delimiter: true, hasHeader: true,
-            mapping: true, schedules: true, nextRunAt: true, lastReadAt: true,
+            mapping: true, schedules: true, timeZone: true, nextRunAt: true, lastReadAt: true,
             brand: { select: { brandName: true } } },
         },
       },

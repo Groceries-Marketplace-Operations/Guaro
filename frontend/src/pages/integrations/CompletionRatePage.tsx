@@ -1,3 +1,4 @@
+import BrandChanges from './BrandChanges';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -25,7 +26,7 @@ interface Brand extends Config {
 interface Destinations { dchatConfigured: boolean; closureDchatConfigured: boolean }
 
 const views = {
-  config: 'Configuración', alerts: 'Alertas', closures: 'Cierres', decisions: 'Evaluaciones',
+  config: 'Configuración', alerts: 'Alertas', closures: 'Cierres', decisions: 'Evaluaciones', changes: 'Cambios',
 };
 
 function Toggle({ label, checked, ready, change }: {
@@ -81,7 +82,7 @@ function BrandConfiguration({ brand, dchatConfigured, closureDchatConfigured }: 
       {(Object.keys(views) as (keyof typeof views)[]).map(key => <button type="button" key={key}
         aria-pressed={view === key} onClick={() => setView(key)}>{views[key]}</button>)}
     </nav>
-    {view !== 'config' ? <StoreCrHistory key={view} brandId={brand.id} view={view} /> :
+    {view === 'changes' ? <BrandChanges key={brand.id} path={`/integrations/completion-rate/${brand.id}/changes`} /> : view !== 'config' ? <StoreCrHistory key={view} brandId={brand.id} view={view} /> :
       <form className="cr-config" onSubmit={event => { event.preventDefault(); save.mutate(); }}>
         {!brand.webhookReady && <p role="alert" className="cr-notice">Para activar estas funciones, asocia la marca a una aplicación con un DiDi Order Webhook activo. <Link to="/applications">Ver aplicaciones</Link> · <Link to={`/brands/${brand.id}`}>Ver marca</Link></p>}
         <fieldset disabled={!canEdit || save.isPending}>
@@ -109,10 +110,10 @@ function BrandConfiguration({ brand, dchatConfigured, closureDchatConfigured }: 
             {!closureDchatConfigured && <p className="cr-notice">Falta configurar el grupo de cierres de D-Chat.</p>}
             <div className="cr-fields">
               {field('crAutoClosureThreshold', 'Umbral de CR', 0, '%')}
-              {field('crAutoClosureMinOrders', 'Órdenes mínimas', 1)}
+              {field('crAutoClosureMinOrders', 'Mínimo para CR', 1)}
               {field('crAutoClosureConsecutiveCancellations', 'Cancelaciones consecutivas', 0)}
             </div>
-            {validNumbers && <p className="cr-preview">Con al menos <strong>{form.crAutoClosureMinOrders} órdenes</strong>, se cierra si el <strong>CR es ≤ {form.crAutoClosureThreshold}%</strong>{streak > 0 && <> o si hay <strong>{streak} o más cancelaciones válidas seguidas</strong> al final</>}.</p>}
+            {validNumbers && <p className="cr-preview">Se cierra con <strong>CR &lt; {form.crAutoClosureThreshold}%</strong> y al menos <strong>{form.crAutoClosureMinOrders} órdenes</strong>{streak > 0 && <>, o con <strong>{streak} cancelaciones válidas consecutivas</strong> al final, incluso sin alcanzar el mínimo</>}.</p>}
             <p>Usa 0 para desactivar la regla de cancelaciones consecutivas. Auto Open respeta el cierre hasta las próximas 04:00 locales.</p>
           </section>
           <div className="cr-actions">
@@ -207,7 +208,7 @@ function BrandOverview({ brands }: { brands: Brand[] }) {
               <th scope="col">Mín. órdenes</th>
               <th scope="col" className="cr-group">Estado</th>
               <th scope="col">Umbral CR</th>
-              <th scope="col">Mín. órdenes</th>
+              <th scope="col">Mín. para CR</th>
               <th scope="col">Cancelaciones consecutivas</th>
             </tr>
           </thead>
@@ -232,8 +233,8 @@ function BrandOverview({ brands }: { brands: Brand[] }) {
               <td data-label="Cierre por tienda" className="cr-group">
                 <span className={`cr-pill ${b.crAutoClosureEnabled ? 'good' : ''}`}>{b.crAutoClosureEnabled ? 'Activo' : 'Inactivo'}</span>
               </td>
-              <td data-label="Umbral CR"><strong>≤ {b.crAutoClosureThreshold}%</strong></td>
-              <td data-label="Mín. órdenes">{b.crAutoClosureMinOrders}</td>
+              <td data-label="Umbral CR"><strong>&lt; {b.crAutoClosureThreshold}%</strong></td>
+              <td data-label="Mín. para CR">{b.crAutoClosureMinOrders}</td>
               <td data-label="Cancelaciones consecutivas">{b.crAutoClosureConsecutiveCancellations || 'Desactivada'}</td>
             </tr>;
           })}</tbody>

@@ -1,0 +1,10 @@
+.brand-changes { padding: 20px; min-width: 0; overflow-wrap: anywhere; }
+.brand-changes article { margin-top: 20px; font-size: .88rem; }
+.brand-changes header, .brand-changes footer { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.brand-changes time { opacity: .8; }
+.brand-changes table { margin-top: 8px; width: 100%; table-layout: fixed; border-collapse: collapse; }
+.brand-changes th, .brand-changes td { padding: 8px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); white-space: pre-wrap; }
+.brand-changes thead { background: color-mix(in srgb, currentColor 5%, transparent); }
+.brand-changes details { max-height: 180px; overflow: auto; }
+.brand-changes summary { cursor: pointer; }
+.brand-changes footer { justify-content: flex-end; margin-top: 16px; }

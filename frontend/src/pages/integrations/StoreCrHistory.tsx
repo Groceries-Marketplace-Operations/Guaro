@@ -44,7 +44,7 @@ function Status({ value, alert = false }: { value: string; alert?: boolean }) {
 }
 
 function trigger(row: StoreRecord) {
-  const low = row.completionRate != null && row.completionRate <= row.threshold + 1e-9;
+  const low = total(row) >= row.minOrders && row.completionRate != null && row.completionRate < row.threshold;
   const streak = row.consecutiveLimit > 0 && (row.consecutiveCount ?? 0) >= row.consecutiveLimit;
   if (streak && low) return 'CR bajo y racha';
   return streak ? 'Cancelaciones consecutivas' : 'CR bajo';
@@ -81,7 +81,7 @@ function OrderDialog({ row, title, close }: { row: Counts | StoreRecord; title: 
       <button className="btn btn-ghost" onClick={() => dialog.current?.close()}>Cerrar</button>
     </div>
     <div className="cr-dialog-body">
-      <p><strong>CR {rate(row.completionRate)}</strong> · {total(row)} computables · Mínimo {row.minOrders}</p>
+      <p><strong>CR {rate(row.completionRate)}</strong> · {total(row)} computables · {'threshold' in row ? 'Mínimo para CR' : 'Mínimo'} {row.minOrders}</p>
       {'threshold' in row && <p>Umbral {row.threshold}% · {row.consecutiveLimit ? `Regla de ${row.consecutiveLimit} consecutivas` : 'Regla de consecutivas desactivada'}</p>}
       <div role="status">{feedback}</div>
       {ids ? <>

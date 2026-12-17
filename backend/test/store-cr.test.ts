@@ -88,13 +88,13 @@ test('operational day rolls at 04:00 locally, not midnight, for MX, CO and CR', 
   assert.equal(operationalDay('CO', new Date('2026-10-29T09:00:00Z')).start.toISOString(), '2026-10-29T09:00:00.000Z');
 });
 
-test('static rule closes at the inclusive threshold and minimum; unknown data never closes', () => {
+test('static rule requires CR strictly below threshold and at least the minimum; unknown data never closes', () => {
   assert.equal(storeCrDecision(1, 1, 0, 50, 3).reason, 'insufficient_orders');
-  assert.equal(storeCrDecision(2, 2, 0, 50, 3).reason, 'closure_requested');
+  assert.equal(storeCrDecision(2, 2, 0, 50, 3).reason, 'healthy');
   assert.equal(storeCrDecision(3, 1, 0, 50, 3).reason, 'healthy');
   assert.equal(storeCrDecision(0, 3, 1, 50, 3).reason, 'incomplete');
   assert.equal(storeCrDecision(0, 0, 0, 50, 3).cr, null);
-  assert.equal(storeCrDecision(0, 1, 0, 0, 1).reason, 'closure_requested');
+  assert.equal(storeCrDecision(0, 1, 0, 0, 1).reason, 'healthy');
 });
 
 test('store statistics reuse cancellation exclusions and preserve order IDs', () => {
@@ -132,7 +132,7 @@ function streakOrders() {
   })).reverse();
 }
 
-test('only the latest consecutive valid cancellations can override healthy CR, subject to volume and classification', () => {
+test('only the latest consecutive valid cancellations can override healthy CR, independently of minimum volume', () => {
   const orders = streakOrders();
   const stats = summarizeStoreOrders(orders);
   assert.equal(stats.consecutiveCount, 4);
@@ -140,7 +140,11 @@ test('only the latest consecutive valid cancellations can override healthy CR, s
   assert.equal(storeCrDecision(11, 4, 0, 60, 3, 4, 3).reason, 'closure_requested');
   assert.equal(storeCrDecision(11, 4, 0, 60, 3, 4, 0).reason, 'healthy');
   assert.equal(storeCrDecision(11, 4, 0, 60, 3, 4, 5).reason, 'healthy');
-  assert.equal(storeCrDecision(11, 4, 0, 60, 16, 4, 3).reason, 'insufficient_orders');
+  assert.equal(storeCrDecision(11, 4, 0, 60, 16, 4, 3).reason, 'closure_requested');
+  assert.equal(storeCrDecision(0, 2, 0, 60, 5, 2, 3).reason, 'insufficient_orders');
+  assert.equal(storeCrDecision(0, 3, 0, 60, 5, 3, 3).reason, 'closure_requested');
+  assert.equal(storeCrDecision(3, 2, 0, 60, 3, 2, 3).reason, 'healthy');
+  assert.equal(storeCrDecision(2, 2, 0, 60, 4, 0, 3).reason, 'closure_requested');
   assert.equal(storeCrDecision(11, 4, 1, 60, 3, 4, 3).reason, 'incomplete');
   for (const status of [600, 901, 170]) {
     orders[2].status = status;
@@ -155,6 +159,7 @@ test('closure revalidates the streak and snapshots the exact order IDs and rules
       const h = harness();
       h.brand.crAutoClosureConsecutiveCancellations = 3;
       h.brand.crAutoClosureThreshold = 60;
+      h.brand.crAutoClosureMinOrders = 20;
       const orders = streakOrders();
       if (recovered) orders[0].status = 600;
       h.setOrders(orders);
@@ -322,12 +327,18 @@ test('closure notification retries without reissuing the close and labels uncert
 });
 
 test('closure configuration can be enabled with brand alerts off, but requires the dedicated group', async () => {
+  const actor = { id: 'actor', email: 'editor@example.com' };
+  const audits: any[] = [];
+  const brandConfigChange = { create: async ({ data }: any) => audits.push(data) };
   const brand: any = { crAutoClosureEnabled: false, application: { orderWebhookCreatedAt: NOW, orderWebhookTokenHash: 'hash' } };
-  const prisma: any = { brand: { findFirst: async () => brand, update: async ({ data }: any) => Object.assign(brand, data) }, $executeRaw: async () => 1 };
+  const prisma: any = { brandConfigChange, brand: { findFirst: async () => ({ ...brand }), update: async ({ data }: any) => Object.assign(brand, data) }, $executeRaw: async () => 1 };
   prisma.$transaction = (fn: any) => fn(prisma);
   const dto = { crAlertsEnabled: false, crBaselineCancelRate: 10, crDeviationPoints: 15, crMinOrders: 10, crAutoClosureEnabled: true, crAutoClosureThreshold: 50, crAutoClosureMinOrders: 3 };
-  await assert.rejects(() => new CompletionRateService(prisma, new ConfigService()).update('brand', dto));
-  await new CompletionRateService(prisma, config).update('brand', dto);
+  await assert.rejects(() => new CompletionRateService(prisma, new ConfigService()).update('brand', dto, actor));
+  await new CompletionRateService(prisma, config).update('brand', dto, actor);
+  assert.equal(audits[0].actorEmail, actor.email);
+  assert.deepEqual(audits[0].changes.find((x: any) => x.field === 'crAutoClosureEnabled'),
+    { field: 'crAutoClosureEnabled', previous: false, current: true });
   assert.equal(brand.crAutoClosureEnabled, true);
   assert.equal(brand.crAlertsEnabled, false);
 });
@@ -352,7 +363,7 @@ test('store history searches across pages within the brand and returns the store
 test('evaluation is per store over the operational day, isolated to the application and deduplicated for the day', async () => {
   const restore = clock();
   const shops = [{ id: 'good', shopId: '1', appShopId: 's1', name: 'Good' }, { id: 'bad', shopId: '2', appShopId: 's2', name: 'Bad' }];
-  const brand = { id: 'brand', brandName: 'Brand', country: 'MX', applicationId: 'app', crAutoClosureThreshold: 50, crAutoClosureMinOrders: 3, crAutoClosureConsecutiveCancellations: 3, shops };
+  const brand = { id: 'brand', brandName: 'Brand', country: 'MX', applicationId: 'app', crAutoClosureThreshold: 50, crAutoClosureMinOrders: 20, crAutoClosureConsecutiveCancellations: 3, shops };
   const decisions: any[] = [], closures: any[] = [];
   let query: any;
   const prisma: any = {
@@ -381,7 +392,7 @@ test('evaluation is per store over the operational day, isolated to the applicat
     assert.equal(closures[0].consecutiveCount, 4);
     assert.equal(closures[0].consecutiveLimit, 3);
     assert.deepEqual(closures[0].orderIds, decisions[1].orderIds);
-    assert.equal(decisions[0].reason, 'healthy');
+    assert.equal(decisions[0].reason, 'insufficient_orders');
     assert.equal(decisions[3].reason, 'already_requested_today');
     assert.equal(query.where.applicationId, 'app');
     assert.equal(query.where.terminalTime.gte.toISOString(), '2026-10-29T10:00:00.000Z');

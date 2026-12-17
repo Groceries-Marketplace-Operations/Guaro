@@ -22,13 +22,17 @@ export class SftpApiController {
   @Get() list() { return this.service.list(); }
   @Get(':id') detail(@Param('id', ParseUUIDPipe) id: string) { return this.service.detail(id); }
   @Patch(':id/products') @Permissions('integrations.sftp_api.configure')
-  products(@Param('id', ParseUUIDPipe) id: string, @Body() dto: SftpApiProductsDto) { return this.service.saveProducts(id, dto.products); }
+  products(@Param('id', ParseUUIDPipe) id: string, @Body() dto: SftpApiProductsDto, @CurrentUser() user: JwtUser) { return this.service.saveProducts(id, dto.products, user); }
   @Post() @Permissions('integrations.sftp_api.configure')
-  create(@Body() dto: SftpApiDto, @CurrentUser() user: JwtUser) { return this.service.save(dto, user.id); }
+  create(@Body() dto: SftpApiDto, @CurrentUser() user: JwtUser) { return this.service.save(dto, user); }
   @Patch(':id') @Permissions('integrations.sftp_api.configure')
-  update(@Param('id', ParseUUIDPipe) id: string, @Body() dto: SftpApiDto, @CurrentUser() user: JwtUser) { return this.service.save(dto, user.id, id); }
+  update(@Param('id', ParseUUIDPipe) id: string, @Body() dto: SftpApiDto, @CurrentUser() user: JwtUser) { return this.service.save(dto, user, id); }
   @Post(':id/run') @Permissions('integrations.sftp_api.execute')
   run(@Param('id', ParseUUIDPipe) id: string, @Body() dto: SftpApiRunDto, @CurrentUser() user: JwtUser) { return this.service.run(id, dto.mode, user.id); }
+  @Get(':id/changes')
+  changes(@Param('id', ParseUUIDPipe) id: string, @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number) {
+    return this.service.changes(id, Math.max(1, page));
+  }
   @Get(':id/runs')
   history(@Param('id', ParseUUIDPipe) id: string, @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number) { return this.service.history(id, Math.max(1, page)); }
   @Get(':id/files')

@@ -2,7 +2,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import client from '../../api/client';
 import SftpApiBrandField from './SftpApiBrandField';
-import { BASE, defaults } from './sftp-api.types';
+import { BASE, defaults, zones } from './sftp-api.types';
 import type { ApplicationOptions, Config, Rule, Mode } from './sftp-api.types';
 import { ErrorBox } from './SftpApiUi';
 const fields = [
@@ -73,9 +73,14 @@ export default function SftpApiEditor({ rule, close, saved }: { rule?: Rule; clo
         <p>Full genera menú y categorías “Despensa” automáticamente. Delta envía exclusivamente app_item_id y stock.</p>
       </>}
       {step === 2 && <>
-        <div className="sftp-note"><strong>Todos los días · horario de Ciudad de México</strong><p>Full reemplaza el menú con el archivo más reciente de cada tienda. Delta aplica stock de los archivos pendientes, del más antiguo al más reciente.</p></div>
+        <label className="sftp-field">Zona horaria de lectura
+          <select className="form-input" value={form.timeZone} onChange={e => set('timeZone', e.target.value)}>
+            {Object.entries(zones).map(([zone, city]) => <option key={zone} value={zone}>{city}</option>)}
+          </select>
+        </label>
+        <div className="sftp-note"><strong>Todos los días · {zones[form.timeZone]}</strong><p>La zona aplica a todos los horarios de esta marca. Al cambiarla se conservan las horas ingresadas.</p><p>Full reemplaza el menú con el archivo más reciente de cada tienda. Delta aplica stock de los archivos pendientes, del más antiguo al más reciente.</p></div>
         {form.schedules.map((schedule, index) => <div className="sftp-schedule" key={index}>
-          <label className="sftp-field">Hora MX<input type="time" required className="form-input" value={schedule.time} onChange={e => set('schedules', form.schedules.map((s, i) => i === index ? { ...s, time: e.target.value } : s))} /></label>
+          <label className="sftp-field">Hora local<input type="time" required className="form-input" value={schedule.time} onChange={e => set('schedules', form.schedules.map((s, i) => i === index ? { ...s, time: e.target.value } : s))} /></label>
           <label className="sftp-field">Tipo de carga<select className="form-input" value={schedule.mode} onChange={e => set('schedules', form.schedules.map((s, i) => i === index ? { ...s, mode: e.target.value as Mode } : s))}><option value="full">Full · menú y stock</option><option value="delta">Delta · solo stock</option></select></label>
           <button type="button" className="btn btn-secondary" aria-label={`Eliminar horario ${schedule.time}`} disabled={form.schedules.length === 1} onClick={() => set('schedules', form.schedules.filter((_, i) => i !== index))}>Eliminar</button>
         </div>)}

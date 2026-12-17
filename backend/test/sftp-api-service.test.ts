@@ -21,6 +21,7 @@ test('brand search rejects repeated or structured query values before calling th
   assert.deepEqual(searches, ['', 'store', 'a'.repeat(100)]);
 });
 
+const actor = { id: 'actor', email: 'editor@example.com' };
 const dto = {
   brandId: '10000000-0000-4000-8000-000000000001',
   applicationId: '10000000-0000-4000-8000-000000000002',
@@ -35,7 +36,11 @@ function harness() {
   const application = { country: 'MX', appSecret: 'private-api-secret' };
   const sftpApplication = { brandId: dto.brandId as string | null, password: 'private-sftp-secret' };
   const saved: any[] = [];
+  const audits: any[] = [];
   const prisma: any = {
+    $transaction: (fn: any) => fn(prisma),
+    $queryRaw: async () => [],
+    brandConfigChange: { create: async ({ data }: any) => audits.push(data) },
     brand: { findFirst: async () => ({ country: 'MX' }) },
     application: { findFirst: async ({ where }: any) => { assert.equal(where.deletedAt, null); return application; } },
     sftpApplication: { findFirst: async ({ where }: any) => { assert.equal(where.active, true); assert.equal(where.deletedAt, null); return sftpApplication; } },
@@ -45,14 +50,14 @@ function harness() {
     },
   };
   const service = new SftpApiService(prisma, { getJob: async () => null, add: async () => {} } as any);
-  return { service, prisma, saved, application, sftpApplication };
+  return { service, prisma, audits, saved, application, sftpApplication };
 }
 
 test('save rejects invalid regex syntax and oversized patterns before writing', async () => {
   const h = harness();
   for (const field of ['fileRegex', 'shopRegex']) {
     for (const pattern of ['[', 'a'.repeat(501)]) {
-      await assert.rejects(h.service.save({ ...dto, [field]: pattern }, 'actor'), { status: 400 });
+      await assert.rejects(h.service.save({ ...dto, [field]: pattern }, actor), { status: 400 });
     }
   }
   assert.equal(h.saved.length, 0);
@@ -60,7 +65,10 @@ test('save rejects invalid regex syntax and oversized patterns before writing', 
 
 test('save stores required catalog relations and never duplicates credentials', async () => {
   const h = harness();
-  await h.service.save(dto, 'actor');
+  await h.service.save(dto, actor);
+  assert.equal(h.saved[0].data.timeZone, 'America/Mexico_City');
+  assert.equal(h.audits[0].actorEmail, actor.email);
+  assert.equal(h.audits[0].brandId, dto.brandId);
   assert.equal(h.saved[0].data.applicationId, dto.applicationId);
   assert.equal(h.saved[0].data.sftpApplicationId, dto.sftpApplicationId);
   assert.equal(h.saved[0].data.nextRunAt, null);
@@ -73,13 +81,13 @@ test('save stores required catalog relations and never duplicates credentials', 
 test('save rejects API applications from another country and SFTP applications from another brand', async () => {
   const h = harness();
   h.application.country = 'CO';
-  await assert.rejects(h.service.save(dto, 'actor'), /país/);
+  await assert.rejects(h.service.save(dto, actor), /país/);
   h.application.country = 'MX';
   h.sftpApplication.brandId = 'other-brand';
-  await assert.rejects(h.service.save(dto, 'actor'), /otra marca/);
+  await assert.rejects(h.service.save(dto, actor), /otra marca/);
   assert.equal(h.saved.length, 0);
   h.sftpApplication.brandId = null;
-  await h.service.save(dto, 'actor');
+  await h.service.save(dto, actor);
   assert.equal(h.saved.length, 1);
 });
 
@@ -195,10 +203,10 @@ test('picker filters catalogs by country and brand without selecting secrets', a
 test('save persists encoding and rename options and rejects unsafe replacements', async () => {
   const h = harness();
   const options = { renameFile: true, renameRegex: '^DJ_PVP_DIDI', renameReplacement: 'Procesed', convertEncoding: true, sourceEncoding: 'windows-1252' };
-  await h.service.save({ ...dto, ...options }, 'actor');
+  await h.service.save({ ...dto, ...options }, actor);
   for (const [key, value] of Object.entries(options)) assert.equal(h.saved[0].data[key], value);
-  for (const renameRegex of ['', '[']) await assert.rejects(h.service.save({ ...dto, ...options, renameRegex }, 'actor'), { status: 400 });
-  await assert.rejects(h.service.save({ ...dto, ...options, renameReplacement: '../done' }, 'actor'), { status: 400 });
+  for (const renameRegex of ['', '[']) await assert.rejects(h.service.save({ ...dto, ...options, renameRegex }, actor), { status: 400 });
+  await assert.rejects(h.service.save({ ...dto, ...options, renameReplacement: '../done' }, actor), { status: 400 });
   const errors = await validate(plainToInstance(SftpApiDto, { ...dto, sourceEncoding: 'invalid' }));
   assert.ok(errors.some(error => error.property === 'sourceEncoding'));
 });
@@ -208,10 +216,23 @@ test('additional products can only be saved on an existing SFTP configuration', 
   let writes = 0;
   h.prisma.sftpApiRule.update = async ({ data }: any) => { writes++; return data; };
   const product = { app_item_id: '000123', price: 12000, stock: 21 };
-  assert.deepEqual(await h.service.saveProducts('rule', [product]), { additionalProducts: [product] });
-  await assert.rejects(h.service.saveProducts('rule', [{ ...product, stock: -1 }]), { status: 400 });
+  assert.deepEqual(await h.service.saveProducts('rule', [product], actor), { additionalProducts: [product] });
+  await assert.rejects(h.service.saveProducts('rule', [{ ...product, stock: -1 }], actor), { status: 400 });
   assert.equal(writes, 1);
   h.prisma.sftpApiRule.findUnique = async () => null;
-  await assert.rejects(h.service.saveProducts('missing', [product]), { status: 404 });
+  await assert.rejects(h.service.saveProducts('missing', [product], actor), { status: 404 });
   assert.equal(writes, 1);
+});
+
+test('updates only log changed settings and preserve zone for older clients', async () => {
+  const h = harness();
+  const rule = { ...dto, timeZone: 'America/Bogota', password: 'secret' };
+  h.prisma.sftpApiRule.findUnique = async () => rule;
+  h.prisma.sftpApiRule.update = async ({ data }: any) => data;
+  const result = await h.service.save(dto, actor, 'rule');
+  assert.equal(result.timeZone, rule.timeZone);
+  assert.equal(h.audits.length, 0);
+  await h.service.save({ ...dto, timeZone: 'America/Costa_Rica' }, actor, 'rule');
+  assert.deepEqual(h.audits[0].changes, [{ field: 'timeZone', previous: rule.timeZone, current: 'America/Costa_Rica' }]);
+  assert.ok((await validate(plainToInstance(SftpApiDto, { ...dto, timeZone: 'UTC' }))).some(e => e.property === 'timeZone'));
 });

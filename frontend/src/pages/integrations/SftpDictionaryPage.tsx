@@ -193,7 +193,7 @@ function Configuration({ entry: e }: { entry: Entry }) {
       name: 'SFTP → API · ' + r.brand.brandName,
       pattern: r.fileRegex,
       active: r.active,
-      timezone: 'America/Mexico_City',
+      timezone: r.timeZone,
       when: r.schedules.map((s) => s.time + ' ' + s.mode).join(', ') || 'Manual',
     })),
   ];

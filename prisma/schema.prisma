@@ -997,7 +997,21 @@ model CompletionRateRun {
   @@map("completion_rate_run")
 }
 
+model BrandConfigChange {
+  id         String   @id @default(uuid()) @db.Uuid
+  brandId    String   @map("brand_id") @db.Uuid
+  section    String
+  actorId    String   @map("actor_id") @db.Uuid
+  actorEmail String   @map("actor_email")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz
+  changes    Json
+
+  @@index([brandId, section, createdAt, id])
+  @@map("brand_config_change")
+}
+
 model SftpApiRule {
+  timeZone String @default("America/Mexico_City") @map("time_zone")
   additionalProducts Json                 @default("[]") @map("additional_products")
   renameFile        Boolean                @default(false) @map("rename_file")
   renameRegex       String                 @default("") @map("rename_regex")

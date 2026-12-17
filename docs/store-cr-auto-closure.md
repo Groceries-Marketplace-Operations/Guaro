@@ -7,11 +7,11 @@ En **Integraciones → Alertas de CR**, selecciona una marca y abre **Configurac
 | Campo de la marca | Valor inicial | Función |
 | --- | --- | --- |
 | `crAutoClosureEnabled` | Desactivado | Habilita el cierre automático de tiendas. |
-| `crAutoClosureMinOrders` | 3 | Mínimo de órdenes computables para ambas reglas. |
-| `crAutoClosureThreshold` | 50% | Se solicita el cierre cuando el CR es igual o inferior al umbral. |
+| `crAutoClosureMinOrders` | 3 | Mínimo de órdenes computables para la regla de CR bajo. |
+| `crAutoClosureThreshold` | 50% | Se solicita el cierre cuando el CR es estrictamente inferior al umbral. |
 | `crAutoClosureConsecutiveCancellations` | 0 | Con un entero positivo X, se solicita el cierre si las últimas X órdenes terminadas son cancelaciones computables. El valor 0 desactiva esta regla. |
 
-Al alcanzar el mínimo basta con cumplir una de las dos reglas. El CR se obtiene dividiendo las completadas entre la suma de completadas y cancelaciones computables. Cuentan las cancelaciones 902, 921, 922, 923, 961, 971 y 981. Una completada o una cancelación excluida (901) interrumpe la racha. Las órdenes en curso quedan fuera. Se ordena por hora de terminación, con desempate por hora de creación y después por el ID de la orden, de mayor a menor.
+La racha de cancelaciones puede cerrar la tienda aunque tenga menos órdenes que el mínimo para CR. Con mínimo 5 y racha 3, tres cancelaciones consecutivas bastan. El CR se obtiene dividiendo las completadas entre la suma de completadas y cancelaciones computables. Cuentan las cancelaciones 902, 921, 922, 923, 961, 971 y 981. Una completada o una cancelación excluida (901) interrumpe la racha. Las órdenes en curso quedan fuera. Se ordena por hora de terminación, con desempate por hora de creación y después por el ID de la orden, de mayor a menor.
 
 Por ejemplo, una tienda con 11 órdenes completadas seguidas de 4 cancelaciones computables tiene un CR de 73.33%. Con mínimo 3, umbral 60% y 3 consecutivas, se solicita el cierre por las cancelaciones finales.
 
@@ -23,7 +23,7 @@ Se usan las órdenes persistidas por Order Webhooks y las tiendas de la marca, a
 
 Cada evaluación queda registrada con métricas, reglas y IDs de las órdenes utilizadas. Una solicitud de cierre por tienda y día operativo se persiste antes de llamar a DiDi. El cierre utiliza `/v1/shop/shop/setStatus`, `biz_status: 2` y `auto_switch: 2`, como grocery_tools.
 
-La solicitud se reclama mediante actualización condicional, con hasta tres intentos. Antes de enviar, se verifica de nuevo que la aplicación y su webhook estén activos, que la tienda siga asociada a la marca/aplicación, que la función siga activada y que aún se cumpla el mínimo y al menos una regla de cierre. Un cierre cancelado por revalidación puede volver a solicitarse en una evaluación posterior si vuelve a cumplir la regla. Un cierre confirmado nunca se repite durante ese día operativo. Una respuesta explícita de error se registra como `failed`; un timeout o un fallo de persistencia después del envío se registra como `unknown`, no como éxito.
+La solicitud se reclama mediante actualización condicional, con hasta tres intentos. Antes de enviar, se verifica de nuevo que la aplicación y su webhook estén activos, que la tienda siga asociada a la marca/aplicación, que la función siga activada y que aún se cumpla alguna de las dos reglas de cierre. Un cierre cancelado por revalidación puede volver a solicitarse en una evaluación posterior si vuelve a cumplir la regla. Un cierre confirmado nunca se repite durante ese día operativo. Una respuesta explícita de error se registra como `failed`; un timeout o un fallo de persistencia después del envío se registra como `unknown`, no como éxito.
 
 Auto Open omite tiendas con solicitudes pendientes, en proceso, confirmadas o de resultado incierto hasta terminar su día operativo. Comprueba la protección al preparar cada lote, también en dry-run, y de nuevo inmediatamente antes de llamar a DiDi. El permiso final y la creación/ejecución del cierre comparten el bloqueo de marca de PostgreSQL, para evitar que una apertura simultánea deshaga un cierre. El resumen de Auto Open, las tarjetas de cada país y el desglose por marca muestran **Protegidas por CR hoy**. Estas tiendas se descuentan de las incluidas y se pueden filtrar en **Ver tiendas**. Las categorías son excluyentes. Si coinciden varias causas, primero se cuenta la falta de aplicación activa, luego la emergencia vigente y por último la protección de CR. La vista se actualiza cada minuto.
 

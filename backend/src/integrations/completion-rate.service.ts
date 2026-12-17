@@ -1,3 +1,4 @@
+import { Actor, changeHistory, recordChanges } from './brand-config-change';
 import { BadRequestException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
@@ -44,25 +45,30 @@ export class CompletionRateService {
     })) };
   }
 
-  async update(id: string, dto: UpdateCompletionRateDto) {
-    const brand = await this.prisma.brand.findFirst({ where: { id, deletedAt: null }, select: brandSelect });
-    if (!brand) throw new NotFoundException('Brand not found');
-    const app = brand.application;
-    const closureEnabled = dto.crAutoClosureEnabled ?? brand.crAutoClosureEnabled;
-    if ((dto.crAlertsEnabled || closureEnabled) && (!app || app.deletedAt || !app.orderWebhookCreatedAt || !app.orderWebhookTokenHash || app.orderWebhookDisabledAt)) {
-      throw new BadRequestException('Associate the brand with an application with an active DiDi Order Webhook first');
-    }
-    if (dto.crBaselineCancelRate + dto.crDeviationPoints > 100) throw new BadRequestException('Baseline plus deviation must not exceed 100%');
-    if (dto.crAlertsEnabled && !this.destination()) throw new BadRequestException('Configure the shared D-Chat destination first');
-    if (closureEnabled && !closureDestination(this.config.get<string>('DCHAT_URL'), this.config.get<string>('DCHAT_STORE_CLOSURE_GROUP_ID'))) {
-      throw new BadRequestException('Configure the dedicated D-Chat group for store closures first');
-    }
+  async update(id: string, dto: UpdateCompletionRateDto, actor: Actor) {
     await this.prisma.$transaction(async tx => {
       await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(CAST(${id} AS text), 0))`;
-      await tx.brand.update({ where: { id }, data: dto });
+      const brand = await tx.brand.findFirst({ where: { id, deletedAt: null }, select: brandSelect });
+      if (!brand) throw new NotFoundException('Brand not found');
+      const app = brand.application;
+      const closureEnabled = dto.crAutoClosureEnabled ?? brand.crAutoClosureEnabled;
+      if ((dto.crAlertsEnabled || closureEnabled) && (!app || app.deletedAt || !app.orderWebhookCreatedAt || !app.orderWebhookTokenHash || app.orderWebhookDisabledAt)) {
+        throw new BadRequestException('Associate the brand with an application with an active DiDi Order Webhook first');
+      }
+      if (dto.crBaselineCancelRate + dto.crDeviationPoints > 100) throw new BadRequestException('Baseline plus deviation must not exceed 100%');
+      if (dto.crAlertsEnabled && !this.destination()) throw new BadRequestException('Configure the shared D-Chat destination first');
+      if (closureEnabled && !closureDestination(this.config.get<string>('DCHAT_URL'), this.config.get<string>('DCHAT_STORE_CLOSURE_GROUP_ID'))) {
+        throw new BadRequestException('Configure the dedicated D-Chat group for store closures first');
+      }
+      const updated = await tx.brand.update({ where: { id }, data: dto, select: brandSelect });
+      await recordChanges(tx, 'cr', id, actor, brand, updated);
     }, { timeout: 15_000 });
     return { ok: true };
+  }
+
+  changes(brandId: string, page: number) {
+    return changeHistory(this.prisma, 'cr', brandId, page);
   }
 
   history(brandId: string) {
