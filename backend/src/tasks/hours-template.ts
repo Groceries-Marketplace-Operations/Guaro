@@ -5,6 +5,8 @@ import { HOURS_HEADER_ROW, HOURS_HEADERS } from './business-hours';
 import { HOURS_SHOP_LIMIT } from './special-hours';
 import { WEEKDAYS } from './weekly-hours';
 
+const storeEligibility = 'Choose a brand with an active integration and a store marked Integrated or Online.';
+
 export type HoursTemplateMode = 'weekly' | 'special' | 'both';
 export type HoursTemplateTarget = {
   brandName: string;
@@ -55,6 +57,7 @@ function addGuide(input: ExcelJS.Worksheet, examples: ExcelJS.Worksheet) {
   examples.getCell('B36').value = 'A blank end means one day. No change skips the last row. Choose Closed for an actual closure.';
   examples.getCell('B47').value = 'Enter the first shift under Opening Hours and the next under Additional Hours. Central takes a break from 13:00 to 15:00.';
   examples.getCell('B72').value = 'The period includes both dates. Use another row to change the hours, skip dates or schedule a separate weekend.';
+  examples.getCell('C93').value = storeEligibility;
   examples.getCell('C95').value = 'The end must be on or after the start. Leave column G empty for one date or weekday.';
   examples.getCell('C100').value = 'Keep all eight headers in row 7. Enter changes on Hours only. Paste plain values and avoid formulas.';
   for (let col = 2; col <= 9; col++) examples.getCell(105, col).style = examples.getCell(86, col).style;
@@ -93,6 +96,9 @@ export async function formatHoursExample(bytes:Buffer):Promise<Buffer> {
       if (sheet.name==='Hours' && row.number>HOURS_HEADER_ROW) return;
       if (cell.type!==ExcelJS.ValueType.String || typeof cell.value!=='string') return;
       if (cell.value==='Second shift') cell.value='Additional Hours (Optional)';
+      else if (sheet.name==='Examples' && cell.value.startsWith('Use an assigned brand with an active integration.')) {
+        cell.value=storeEligibility;
+      }
       else if (cell.value.includes('Leave To blank for one day.')) {
         cell.value=cell.value.replace('Leave To blank for one day.', 'Leave column G blank for one day.');
       } else if (cell.value.includes('in Hours and the later shift in Second shift')) {

@@ -15,7 +15,7 @@ import { groupWeekly } from './weekly-hours';
 import { BUSINESS_HOURS_HANDLER, parseBusinessHours, ScheduleRows } from './business-hours';
 import { HoursSchedule, localHoursSimulation, readHoursSchedule, SIMULATED_HOURS_PREFIX } from './business-hours-schedule';
 import { buildHoursTemplate, formatHoursExample } from './hours-template';
-import { hoursBrandScope } from './hours-brand-scope';
+import { hoursBrandScope, hoursExampleBrandScope } from './hours-brand-scope';
 
 const active = [ShopStatus.integrated, ShopStatus.online];
 const shopFields = { id: true, shopId: true, appShopId: true, name: true, brandId: true } as const;
@@ -126,7 +126,7 @@ export class SpecialHoursService implements OnModuleInit, OnModuleDestroy {
     });
     if (!items.length) return [];
     const brands=await this.prisma.brand.findMany({
-      where:{...hoursBrandScope(user,false),brandId:{in:items.map(i=>i.brandId)}},
+      where:{...hoursExampleBrandScope(user),brandId:{in:items.map(i=>i.brandId)}},
       select:{brandId:true, brandName:true, country:true},
     });
     return brands.flatMap(b=>items.filter(i=>i.brandId===b.brandId).map(i=>({
@@ -154,7 +154,7 @@ export class SpecialHoursService implements OnModuleInit, OnModuleDestroy {
     const plans=[];
     const skippedShops:{cell:string;shopId:string}[]=[];
     for (const part of parts) {
-      const result=await this.resolveTargets(part,user);
+      const result=await this.resolveTargets(part);
       issues.push(...result.issues);
       if (firstDate && !('weekly' in part)) {
         const omitted = new Set(result.skipped.map(s=>s.shopId));
@@ -179,9 +179,9 @@ export class SpecialHoursService implements OnModuleInit, OnModuleDestroy {
     return {plans,issues,ignored,skippedShops,merchant,live,simulation,scheduleAt,timeZone,fingerprint};
   }
 
-  private async resolveTargets(parsed:ScheduleRows,user:JwtUser) {
+  private async resolveTargets(parsed:ScheduleRows) {
     const records = await this.prisma.brand.findMany({
-      where:hoursBrandScope(user),
+      where:hoursBrandScope,
       select: { id:true, brandName:true, brandId:true, country:true, application:{select:{id:true,appId:true}} },
     });
     const brands: HoursBrand[] = records.flatMap(b => b.application ? [{ ...b, application:b.application }] : []);
@@ -195,8 +195,8 @@ export class SpecialHoursService implements OnModuleInit, OnModuleDestroy {
       },
       select:shopFields, orderBy:[{brandId:'asc'},{shopId:'asc'}],
     }) : [];
-    // Only genuinely absent IDs are warnings. Existing stores without access, an
-    // eligible status or a valid integration must still fail validation.
+    // Only genuinely absent IDs are warnings. Existing stores still need
+    // an eligible status and a valid integration.
     const available=new Set(shops.map(shop=>shop.shopId));
     const missing=new Set(ids.filter(id=>!available.has(id)));
     if (missing.size) {
@@ -213,7 +213,7 @@ export class SpecialHoursService implements OnModuleInit, OnModuleDestroy {
       ? {weekly:true as const,...resolveBrands({...parsed,rows:parsed.rows.filter(keep)},brands,shops)}
       : {weekly:false as const,...resolveBrands({...parsed,rows:parsed.rows.filter(keep)},brands,shops)};
     // Shop ID is the only store key in the workbook. Resolve the integration code internally.
-    // Check for ambiguous credentials across owners without exposing any other owner's stores.
+    // Reject duplicate store codes within the same application, even across brands.
     const apps = [...new Set(resolved.rows.map(r=>r.brand.application.id))];
     const codes = [...new Set(shops.map(s=>s.appShopId))];
     const candidates = apps.length && codes.length ? await this.prisma.shop.findMany({

@@ -1,5 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
+import type { Prisma } from '@prisma/client';
+import type { JwtUser } from '../src/auth/types/jwt-user.interface';
 import * as ExcelJS from 'exceljs';
 import { mkdir, mkdtemp, readdir, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -108,7 +110,7 @@ test('invalid IDs, past dates, missing inputs, unsupported columns, reversed ran
   }
   assert.equal(parsed.rows.at(-1)!.end,start);
 });
-test('conflicting IDs, unauthorized targets, ambiguous bindings and overlapping periods cannot be submitted',()=>{
+test('conflicting IDs, unavailable targets, ambiguous bindings and overlapping periods cannot be submitted',()=>{
   for(const rows of [[all,{...all,row:11,start:end}],[one,{...one,row:12}],[{...one,name:'Other'}],
     [{...one,brand:brands[1].brandName}],[{...one,brandId:brands[1].brandId}],[{...one,shopId:'0011'}]]) {
     assert.ok(plan(rows).issues.length);
@@ -154,28 +156,36 @@ for (const weekly of [false,true]) test((weekly?'Permanent':'Special')+' hours, 
   };
   const type={stepDefinitions:[{id:'step',executionType:'automatic',handler:{name:'schedule_update_business_hours'}}],
     formFields:[{id:'brand',tipo:'select_brand'},{id:'excel',tipo:'file',label:'Excel File'}]};
-  const validation={assertTaskTypeAccess:async()=>type};
+  const user:JwtUser={id:'requester',roles:['user'],email:'requester@example.test',sectionId:null,adminModules:[],bpoPermissions:[]};
+  let access=true;
+  const validation={assertTaskTypeAccess:async()=>{
+    if (!access) throw new Error('Access denied');
+    return type;
+  }};
   const tx={$executeRaw:async()=>1,taskShop:{findFirst:async()=>null}};
   const catalog=shops.map(s=>({...s,status:'integrated',brand:{applicationId:brands.find(b=>b.id===s.brandId)!.application.id}}));
   const actions:{id:string;brandId:string;shopIds:string[];filename:string}[]=[];
   const prisma={
-    brand:{findMany:async({where}:{where:{ownerId:string}})=>{assert.equal(where.ownerId,'user');return brands;}},
+    brand:{findMany:async({where}:Prisma.BrandFindManyArgs)=>{
+      assert.deepEqual(where,{deletedAt:null,application:{is:{deletedAt:null}}});
+      return brands;
+    }},
     shop:{findMany:async()=>catalog},
     task:{count:async()=>committed ? 2 : 0},
     $transaction:async(callback:(trx:typeof tx)=>Promise<unknown>)=>{
       const result=await callback(tx);committed=true;return result;
     },
   };
-  const tasks={persistTask:async(_tx:unknown,_type:unknown,dto:{formValues:{value:string}[]},_uid:string,
+  const tasks={persistTask:async(_tx:unknown,_type:unknown,dto:{formValues:{value:string}[]},uid:string,
     brandId:string,shopIds:string[],id:string)=>{
     assert.equal(committed,false);
+    assert.equal(uid,user.id);
     actions.push({id,brandId,shopIds,filename:dto.formValues[1].value});
     return {created:{id},onboarding:{blockedByBrand:false}};
   }};
   const activated:string[]=[];
   const engine={advanceTask:async(id:string)=>{assert.ok(committed);activated.push(id);}};
   const service=new SpecialHoursService(prisma as never,validation as never,tasks as never,engine as never,config as never);
-  const user={id:'user',roles:[]} as never;
   const file={originalname:'hours.xlsx',buffer:weekly? await weeklyBook([
     [null,null,shops[0].shopId,null,'10:00-13:00,15:00-22:00'],
     [brands[0].brandName,null,'ALL',null,...Array(6).fill('08:00-18:00'),'Closed'],
@@ -214,6 +224,12 @@ for (const weekly of [false,true]) test((weekly?'Permanent':'Special')+' hours, 
     assert.equal(preview.groups[0].shops[0].shopId,shops[0].shopId);
     assert.equal('appShopId' in preview.groups[0].shops[0],false);
     const token=preview.confirmation!;
+    access=false;
+    await assert.rejects(service.preview('type',user,file),/Access denied/);
+    await assert.rejects(service.confirm('type',user,file,token),/Access denied/);
+    access=true;
+    await assert.rejects(service.confirm('type',{...user,id:'other'},file,token),/preview/);
+    assert.equal(actions.length,0);
     catalog[0].name='Changed';
     await assert.rejects(service.confirm('type',user,file,token),/preview/);
     catalog[0].name=shops[0].name;

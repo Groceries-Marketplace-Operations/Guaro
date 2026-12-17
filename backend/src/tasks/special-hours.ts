@@ -257,9 +257,9 @@ export function resolveBrands<T extends ScheduleTarget>(parsed:ParsedSchedule<T>
       : authorized.get(shopBrands.get(row.shopId) ?? '');
     if (!brand) {
       issues.push({cell:(row.merchant?'C':!all?'D':row.brandId?'C':'B')+row.row,
-        message:!all ? 'Shop ID is unavailable. Check the full ID, your access and the store status.' :
+        message:!all ? 'Shop ID is unavailable. Check the full ID, store status and brand integration.' :
           brand===null ? 'This brand name matches multiple brands. Enter the Brand ID.' :
-          'Brand unavailable. Check the brand, your access and the linked application.'});
+          'Brand unavailable. Check the brand name or ID and its linked application.'});
     } else if (row.brandId && row.brandId!==brand.brandId) {
       issues.push({cell:'C'+row.row,message:'Brand ID does not match this store.'});
     } else if (row.brand && key(row.brand)!==key(brand.brandName)) {

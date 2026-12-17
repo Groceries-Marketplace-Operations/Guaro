@@ -2,7 +2,9 @@
 
 In **Tasks → New Task**, select **🧪 Business Hours Update** in Operations and choose **Download template**. The permanent and specific-day tasks remain separate and continue to use their original forms. Send this English workbook directly to the merchant or fill it in yourself. You can include multiple brands, individual stores, weekly hours and special dates in the same upload.
 
-Use **Download examples by brand** to see real store schedules captured on December 15, 2026. The **Hours** sheet in each example is filled with real schedules for three stores. Uploading opens a preview. Confirming a file in live mode can replace real schedules. **Completed example** keeps a reference copy, and **Examples** provides guidance. Dates in the past are for reference only. Examples are only available for brands you can access.
+Anyone who can create this task in Operations can select any brand with an active integration, even if another person manages it. Only stores marked **Integrated** or **Online** are eligible. Updating hours keeps the current brand owner in place.
+
+Use **Download examples by brand** to see real store schedules captured on December 15, 2026. Only the brand owner, administrators and super administrators can download these private examples. The **Hours** sheet in each example is filled with real schedules for three stores. Uploading opens a preview. Confirming a file in live mode can replace real schedules. **Completed example** keeps a reference copy, and **Examples** provides guidance. Dates in the past are for reference only.
 
 ## Fill in Hours
 
@@ -34,9 +36,9 @@ A store row takes priority over ALL for that same weekday or date, regardless of
 
 ## Review and confirmation
 
-Upload the workbook to preview the results. Tequila skips rows for well-formed Shop IDs missing from the catalog and lists their original cells for review. A skipped ID never expands to a whole brand. If all rows are skipped, no tasks are created. An existing store that is unavailable or outside your permissions, a malformed ID, or invalid hours still require a correction. Check each store's weekly schedule and special dates. Fix any reported cells and upload again. Filters only change the preview. Confirmation covers all the changes in the workbook.
+Upload the workbook to preview the results. Tequila skips rows for well-formed Shop IDs missing from the catalog and lists their original cells for review. A skipped ID never expands to a whole brand. If all rows are skipped, no tasks are created. If Tequila flags an existing store, check its status and the brand’s integration. Correct any invalid IDs or hours. Check each store's weekly schedule and special dates. Fix any reported cells and upload again. Filters only change the preview. Confirmation covers all the changes in the workbook.
 
-Users need permission to create tasks in the relevant section and access to the affected brands. Administrators and super administrators can use all linked brands. Tequila checks permissions again when you confirm.
+When you confirm, Tequila checks your permission to create the task in Operations again and verifies each brand’s integration and each store’s eligibility.
 
 Under **Recent files · 24 hours**, the uploader and authorized administrators can download the original valid file from the task where it was uploaded. This includes previews. A saved file does not mean that an update was sent. Review copies are encrypted and expire 24 hours after upload. Cleanup runs at startup and every minute. Task execution uses separate data.
 

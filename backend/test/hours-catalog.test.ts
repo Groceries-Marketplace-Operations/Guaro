@@ -5,13 +5,14 @@ import type { JwtUser } from '../src/auth/types/jwt-user.interface';
 import { HoursCatalogService, readHoursSelection } from '../src/tasks/hours-catalog.service';
 import { openHoursWorkbook } from '../src/tasks/special-hours';
 import { SpecialHoursController } from '../src/tasks/special-hours.controller';
+import { hoursExampleBrandScope } from '../src/tasks/hours-brand-scope';
+import { BUSINESS_HOURS_HANDLER } from '../src/tasks/business-hours';
 
 const user: JwtUser = {
-  id: 'owner', roles: ['user'], email: 'owner@example.com', sectionId: null, adminModules: [], bpoPermissions: [],
+  id: 'creator', roles: ['user'], email: 'creator@example.com', sectionId: null, adminModules: [], bpoPermissions: [],
 };
 const eligible = { deletedAt: null, status: { in: ['integrated', 'online'] } };
 const active = { deletedAt: null, application: { is: { deletedAt: null } } };
-const owned = { ...active, ownerId: user.id };
 const brands = ['Market', 'Pharmacy', 'Corner'].map((brandName, i) => ({
   id: 'b' + i, brandId: '100000000000000000' + i, brandName, _count: { shops: 2 },
 }));
@@ -53,32 +54,40 @@ test('the row cap includes both starter rows and stores expanded by the server',
   assert.equal(readHoursSelection(full).limit, 10000);
   assert.throws(() => readHoursSelection({ ...full, selections: [...full.selections, all] }), /20,000/);
   const { service, shopQueries } = mockCatalog([{ ...brands[1], _count: { shops: 10001 } }]);
-  await assert.rejects(service.template(user, { mode: 'both', selections: [each] }), /20,000/);
+  await assert.rejects(service.template({ mode: 'both', selections: [each] }), /20,000/);
   assert.equal(shopQueries.length, 0);
 });
 
-test('brand listing limits non-admin users to their active brands and eligible store counts', async () => {
+test('every authorized role sees the same integrated brands regardless of OP', async () => {
   const brand = { brandId: all.brandId, brandName: 'Market', country: 'MX' };
   const { service, brandQueries } = mockCatalog([
     { ...brand, _count: { shops: 2 } }, { ...brand, brandId: 'bad', _count: { shops: 1 } },
   ]);
-  for (const role of ['user', 'bpo', 'admin', 'super_admin'] as const) {
-    const rows = await service.brands({ ...user, roles: [role] });
+  const validation = { assertTaskTypeAccess: async () => ({
+    stepDefinitions: [{ handler: { name: BUSINESS_HOURS_HANDLER } }],
+  }) };
+  const controller = new SpecialHoursController({} as never, {} as never, validation as never, service);
+  for (const role of ['user', 'bpo', 'director', 'admin', 'super_admin'] as const) {
+    const rows = await controller.brands('pilot', { ...user, roles: [role] });
     assert.deepEqual(rows, [{ ...brand, count: 2 }]);
-    const admin = role === 'admin' || role === 'super_admin';
     const query = brandQueries.pop()!;
-    assert.deepEqual(query.where, { ...(admin ? active : owned), shops: { some: eligible } });
+    assert.deepEqual(query.where, { ...active, shops: { some: eligible } });
     assert.deepEqual(query.select?._count, { select: { shops: { where: eligible } } });
   }
 });
 
-test('store search applies the same permissions and paginates without returning private fields', async () => {
+test('private example downloads still require ownership or an administrator role', () => {
+  assert.deepEqual(hoursExampleBrandScope(user), { deletedAt: null, ownerId: user.id });
+  assert.deepEqual(hoursExampleBrandScope({ ...user, roles: ['admin'] }), { deletedAt: null });
+});
+
+test('store search uses integrated brands and paginates without returning private fields', async () => {
   const { service, shopQueries } = mockCatalog([], Array(51).fill({ name: 'Central', city: 'North', shopId: shops[0].shopId }));
-  await assert.rejects(service.shops(user, 'wrong'), /selected brands/);
-  await assert.rejects(service.shops(user, all.brandId, '', '-1'), /selected brands/);
-  await assert.rejects(service.shops(user, all.brandId, 'a'.repeat(121)), /selected brands/);
+  await assert.rejects(service.shops('wrong'), /selected brands/);
+  await assert.rejects(service.shops(all.brandId, '', '-1'), /selected brands/);
+  await assert.rejects(service.shops(all.brandId, 'a'.repeat(121)), /selected brands/);
   assert.equal(shopQueries.length, 0);
-  const result = await service.shops(user, all.brandId, '  north ', '2');
+  const result = await service.shops(all.brandId, '  north ', '2');
   assert.equal(result.rows.length, 50);
   assert.equal(result.more, true);
   const query = shopQueries[0];
@@ -86,20 +95,20 @@ test('store search applies the same permissions and paginates without returning 
   assert.equal(query.take, 51);
   const like = { contains: 'north', mode: 'insensitive' };
   assert.deepEqual(query.where, {
-    ...eligible, brand: { ...owned, brandId: all.brandId }, OR: [{ name: like }, { shopId: like }, { city: like }],
+    ...eligible, brand: { ...active, brandId: all.brandId }, OR: [{ name: like }, { shopId: like }, { city: like }],
   });
   assert.deepEqual(query.select, { shopId: true, name: true, city: true });
 });
 
-test('a mixed download checks brand ownership again and uses the catalog as the only source of labels', async () => {
+test('a mixed download rechecks integrations and uses the catalog as the only source of labels', async () => {
   const { service, brandQueries, shopQueries } = mockCatalog(brands, [shops[2], shops[3], shops[5]]);
   const selections = [all, each, { ...selected, brandName: 'Forged', storeName: '=1+1' }];
-  const book = await openHoursWorkbook(await service.template(user, { mode: 'special', selections }));
+  const book = await openHoursWorkbook(await service.template({ mode: 'special', selections }));
   assert.deepEqual(brandQueries[0].where, {
-    ...owned, brandId: { in: brands.map(b => b.brandId) }, shops: { some: eligible },
+    ...active, brandId: { in: brands.map(b => b.brandId) }, shops: { some: eligible },
   });
   assert.deepEqual(shopQueries[0].where, {
-    ...eligible, brand: { ...owned, id: { in: brands.map(b => b.id) } },
+    ...eligible, brand: { ...active, id: { in: brands.map(b => b.id) } },
     OR: [{ brandId: { in: [brands[1].id] } }, { shopId: { in: selected.shopIds } }],
   });
   const sheet = book.worksheets[0];
@@ -116,14 +125,14 @@ test('a mixed download checks brand ownership again and uses the catalog as the 
 test('forged, inactive or reassigned shops, revoked brands and changed expansion counts fail closed', async () => {
   const request = { mode: 'weekly', selections: [selected] };
   const denied = mockCatalog();
-  await assert.rejects(denied.service.template(user, request), /no longer available/);
+  await assert.rejects(denied.service.template(request), /no longer available/);
   assert.equal(denied.shopQueries.length, 0);
   for (const returned of [[], [shops[0]], [shops[4]], [{ ...shops[5], shopId: '12' }]]) {
     const { service } = mockCatalog([brands[2]], returned);
-    await assert.rejects(service.template(user, request), /no longer available/);
+    await assert.rejects(service.template(request), /no longer available/);
   }
   const changed = mockCatalog([brands[1]], [shops[2]]);
-  await assert.rejects(changed.service.template(user, { mode: 'both', selections: [each] }), /no longer available/);
+  await assert.rejects(changed.service.template({ mode: 'both', selections: [each] }), /no longer available/);
 });
 
 test('catalog and template routes check task access and exclude both classic tasks', async () => {
