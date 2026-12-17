@@ -161,7 +161,7 @@
     ["Rounded IDs","Format ID cells as Text before pasting. If Excel already rounded an ID, copy it again from Tequila."],
     ["Duplicate brand names","Use Brand ID to distinguish brands with the same name. Leave Store Name empty on ALL rows."],
     ["Mismatched names","Use the exact catalog names or remove the optional names. Check that the store belongs to the selected brand."],
-    ["Unavailable stores","Use an assigned brand with an active integration. Check the store status and your permissions."],
+    ["Unavailable stores","Choose a brand with an active integration and a store marked Integrated or Online."],
     ["Invalid dates","Enter a valid date as YYYY-MM-DD or an Excel date. Check the year. The current date is based on Mexico City time."],
     ["Reversed dates","The end date in column G must be on or after the start date in column F. Leave G blank for a single date or weekday."],
     ["Overlapping dates","Do not overlap two periods for the same store or two ALL periods for the same brand. Store exceptions may overlap ALL."],

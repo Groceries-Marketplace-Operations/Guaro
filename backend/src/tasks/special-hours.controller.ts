@@ -86,21 +86,21 @@ export class SpecialHoursController {
   @Get('brands')
   async brands(@Param('taskTypeId', ParseUUIDPipe) type: string, @CurrentUser() user: JwtUser) {
     await this.checkScheduleAccess(type,user);
-    return this.catalog.brands(user);
+    return this.catalog.brands();
   }
 
   @Get('shops/:brandId')
   async shops(@Param('taskTypeId', ParseUUIDPipe) type: string, @CurrentUser() user: JwtUser,
     @Param('brandId') brandId:string, @Query('q') q?:string, @Query('page') page?:string) {
     await this.checkScheduleAccess(type,user);
-    return this.catalog.shops(user,brandId,q,page);
+    return this.catalog.shops(brandId,q,page);
   }
 
   @Post('template')
   async generate(@Param('taskTypeId', ParseUUIDPipe) type:string, @CurrentUser() user:JwtUser,
     @Body() body:unknown, @Res() response:Response) {
     await this.checkScheduleAccess(type,user);
-    const bytes = await this.catalog.template(user,body);
+    const bytes = await this.catalog.template(body);
     response.setHeader('Cache-Control','private, no-store');
     response.attachment('Tequila-Business-Hours.xlsx').send(bytes);
   }

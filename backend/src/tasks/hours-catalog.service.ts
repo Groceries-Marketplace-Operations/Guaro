@@ -1,6 +1,5 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { Prisma, ShopStatus } from '@prisma/client';
-import type { JwtUser } from '../auth/types/jwt-user.interface';
 import { PrismaService } from '../prisma/prisma.service';
 import { HOURS_SHOP_LIMIT, HOURS_FILE_LIMIT } from './special-hours';
 import { hoursBrandScope } from './hours-brand-scope';
@@ -36,22 +35,22 @@ export function readHoursSelection(body: unknown) {
 export class HoursCatalogService {
   constructor(private readonly db: PrismaService) {}
 
-  async brands(user: JwtUser) {
+  async brands() {
     const list = await this.db.brand.findMany({
-      where: { ...hoursBrandScope(user), shops: { some: eligible } },
+      where: { ...hoursBrandScope, shops: { some: eligible } },
       select: { brandId:true, brandName:true, country:true, _count:{ select:{ shops:{where:eligible} } } },
       orderBy: [{brandName:'asc'},{brandId:'asc'}],
     });
     return list.filter(b=>isId(b.brandId)).map(({_count,...brand})=>({...brand,count:_count.shops}));
   }
 
-  async shops(user: JwtUser, brandId:string, search='', page='0') {
+  async shops(brandId:string, search='', page='0') {
     if(!isId(brandId) || typeof search !== 'string' || search.length>120 || typeof page !== 'string' || !/^\d{1,5}$/.test(page)) throw invalid();
     const query = search.trim();
     const like = {contains:query,mode:Prisma.QueryMode.insensitive};
     const rows = await this.db.shop.findMany({
       where: {
-        ...eligible,brand:{...hoursBrandScope(user),brandId},
+        ...eligible,brand:{...hoursBrandScope,brandId},
         ...(query && {OR:[{name:like},{shopId:like},{city:like}]}),
       },
       orderBy:[{name:'asc'},{shopId:'asc'}],take:51,skip:Number(page)*50,
@@ -60,12 +59,12 @@ export class HoursCatalogService {
     return {rows:rows.slice(0,50),more:rows.length>50};
   }
 
-  async template(user:JwtUser,body:unknown) {
+  async template(body:unknown) {
     const {mode,selections,limit} = readHoursSelection(body);
     if (!selections.length) return buildHoursTemplate(mode);
     // Never put client-supplied labels in Excel. Recheck scope and identifiers on download.
     const brands = await this.db.brand.findMany({
-      where:{...hoursBrandScope(user),brandId:{in:selections.map(s=>s.brandId)},shops:{some:eligible}},
+      where:{...hoursBrandScope,brandId:{in:selections.map(s=>s.brandId)},shops:{some:eligible}},
       select:{id:true,brandId:true,brandName:true,_count:{select:{shops:{where:eligible}}}},
     });
     const catalog = new Map(brands.map(b=>[b.brandId,b]));
@@ -80,7 +79,7 @@ export class HoursCatalogService {
     }
     if(count>limit) throw tooLarge();
     const shops=allRows.length||ids.length ? await this.db.shop.findMany({
-      where:{...eligible,brand:{...hoursBrandScope(user),id:{in:brands.map(b=>b.id)}},
+      where:{...eligible,brand:{...hoursBrandScope,id:{in:brands.map(b=>b.id)}},
         OR:[{brandId:{in:allRows}},{shopId:{in:ids}}]},
       orderBy:[{name:'asc'},{shopId:'asc'}],take:limit+1,
       select:{brandId:true,shopId:true,name:true},

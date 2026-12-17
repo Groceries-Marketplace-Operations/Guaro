@@ -14,6 +14,7 @@ test('one blank pilot workbook accepts only the input sheet and the complete hea
   const book = await openHoursWorkbook(await buildHoursTemplate());
   assert.deepEqual(book.worksheets.map(s => s.name), ['Hours', 'Examples', 'Completed example']);
   const [input, , example] = book.worksheets;
+  assert.match(String(book.getWorksheet('Examples')!.getCell('C93').value), /Integrated or Online/);
   for (const sheet of book.worksheets) {
     assert.deepEqual(Array.from({ length: 8 }, (_, i) => sheet.getCell(7, i + 2).value), [
       'Brand Name', 'Brand ID', 'Shop ID', 'Store Name', 'Start Date or Weekday',
@@ -101,6 +102,7 @@ test('larger selections keep cell formatting and the row limit includes both sta
 
 test('downloaded pilot examples keep the same input rows, metadata and exact shop IDs', async () => {
   const example=await openHoursWorkbook(await buildHoursTemplate('weekly',[store]));
+  example.getWorksheet('Examples')!.getCell('C93').value='Use an assigned brand with an active integration. Check the store status and your permissions.';
   const sheet=example.worksheets[0];
   sheet.getCell('B2').value='Verified sample';
   sheet.getCell('F7').value='From';
@@ -108,7 +110,9 @@ test('downloaded pilot examples keep the same input rows, metadata and exact sho
   sheet.getCell('I8').value='13:00-18:00';
   const input=sheet.getRow(8).values;
   const formatted=await formatHoursExample(Buffer.from(await example.xlsx.writeBuffer()));
-  const revised=(await openHoursWorkbook(formatted)).worksheets[0];
+  const workbook=await openHoursWorkbook(formatted);
+  const revised=workbook.worksheets[0];
+  assert.match(String(workbook.getWorksheet('Examples')!.getCell('C93').value), /Integrated or Online/);
   assert.equal(revised.getCell('B2').value,'Verified sample');
   assert.equal(revised.getCell('F7').value,'Start Date or Weekday');
   assert.deepEqual(revised.getRow(8).values,input);
