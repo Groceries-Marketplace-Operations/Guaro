@@ -327,12 +327,18 @@ test('closure notification retries without reissuing the close and labels uncert
 });
 
 test('closure configuration can be enabled with brand alerts off, but requires the dedicated group', async () => {
+  const actor = { id: 'actor', email: 'editor@example.com' };
+  const audits: any[] = [];
+  const brandConfigChange = { create: async ({ data }: any) => audits.push(data) };
   const brand: any = { crAutoClosureEnabled: false, application: { orderWebhookCreatedAt: NOW, orderWebhookTokenHash: 'hash' } };
-  const prisma: any = { brand: { findFirst: async () => brand, update: async ({ data }: any) => Object.assign(brand, data) }, $executeRaw: async () => 1 };
+  const prisma: any = { brandConfigChange, brand: { findFirst: async () => ({ ...brand }), update: async ({ data }: any) => Object.assign(brand, data) }, $executeRaw: async () => 1 };
   prisma.$transaction = (fn: any) => fn(prisma);
   const dto = { crAlertsEnabled: false, crBaselineCancelRate: 10, crDeviationPoints: 15, crMinOrders: 10, crAutoClosureEnabled: true, crAutoClosureThreshold: 50, crAutoClosureMinOrders: 3 };
-  await assert.rejects(() => new CompletionRateService(prisma, new ConfigService()).update('brand', dto));
-  await new CompletionRateService(prisma, config).update('brand', dto);
+  await assert.rejects(() => new CompletionRateService(prisma, new ConfigService()).update('brand', dto, actor));
+  await new CompletionRateService(prisma, config).update('brand', dto, actor);
+  assert.equal(audits[0].actorEmail, actor.email);
+  assert.deepEqual(audits[0].changes.find((x: any) => x.field === 'crAutoClosureEnabled'),
+    { field: 'crAutoClosureEnabled', previous: false, current: true });
   assert.equal(brand.crAutoClosureEnabled, true);
   assert.equal(brand.crAlertsEnabled, false);
 });

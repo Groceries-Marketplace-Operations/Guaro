@@ -1,4 +1,4 @@
-import { Body, Controller, ForbiddenException, Get, Param, ParseUUIDPipe, Patch, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, DefaultValuePipe, ParseIntPipe, ForbiddenException, Get, Param, ParseUUIDPipe, Patch, Query, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -23,7 +23,13 @@ export class CompletionRateController {
   @Patch(':brandId')
   async update(@Param('brandId', ParseUUIDPipe) id: string, @Body() dto: UpdateCompletionRateDto, @CurrentUser() user: JwtUser) {
     await this.access(user, true);
-    return this.service.update(id, dto);
+    return this.service.update(id, dto, user);
+  }
+  @Get(':brandId/changes')
+  async changes(@Param('brandId', ParseUUIDPipe) id: string, @CurrentUser() user: JwtUser,
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number) {
+    await this.access(user);
+    return this.service.changes(id, Math.max(1, page));
   }
   @Get(':brandId/history')
   async history(@Param('brandId', ParseUUIDPipe) id: string, @CurrentUser() user: JwtUser) {

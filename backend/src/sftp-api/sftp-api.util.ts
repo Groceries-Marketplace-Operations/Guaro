@@ -30,9 +30,9 @@ export function mxDate(date: Date) {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: MX_ZONE, dateStyle: 'short', timeStyle: 'medium' }).format(date) + ' America/Mexico_City';
 }
 
-export function nextSchedule(schedules: Schedule[], after = new Date()) {
+export function nextSchedule(schedules: Schedule[], after = new Date(), timeZone = MX_ZONE) {
   // Iterate absolute minutes so the result never depends on the host timezone.
-  const formatter = new Intl.DateTimeFormat('en-GB', { timeZone: MX_ZONE, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const formatter = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   for (let minute = Math.floor(after.getTime() / 60_000) + 1, end = minute + 2880; minute < end; minute++) {
     const date = new Date(minute * 60_000);
     const schedule = schedules.find(value => value.time === formatter.format(date));

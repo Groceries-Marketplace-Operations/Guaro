@@ -20,7 +20,7 @@ El UPC es un identificador de texto obligatorio: admite letras y números Unicod
 También se admiten registros completos envueltos en comillas: si el lector obtiene una sola columna que contiene separadores, vuelve a interpretar ese registro como una fila delimitada. Las filas estándar con varias columnas, incluidas columnas entrecomilladas, conservan su lectura habitual. La opción de encabezado sigue controlando si se omite la primera fila (por ejemplo, `didiformato`).
 - En Full se omiten las filas con precio regular cero y se reportan fila, tienda y producto. No se envían menús vacíos: si no queda ningún producto válido, el archivo queda con error. Delta conserva estas filas para actualizar stock.
 - Los precios se convierten de pesos a centavos con redondeo decimal; el stock fraccionario se redondea hacia abajo. El precio de oferta es opcional y se incluye cuando el descuento es al menos 1%. El estado por defecto es 1 con stock y 2 sin stock, o se puede mapear una columna.
-- Todas las lecturas programadas se calculan en `America/Mexico_City`, independientemente de la zona horaria del servidor. Tras una interrupción del servicio se recupera una ejecución vencida y se continúa con el próximo horario futuro; no se reproducen todos los horarios perdidos.
+- Las lecturas de cada marca se calculan en la zona seleccionada en Horarios (CDMX por defecto, Bogotá o San José de Costa Rica), independientemente de la zona horaria del servidor. Tras una interrupción del servicio se recupera una ejecución vencida y se continúa con el próximo horario futuro; no se reproducen todos los horarios perdidos.
 
 La autenticación y las cargas utilizan `https://openapi.didi-food.com`, compartido con los demás flujos DiDi Food.
 
@@ -47,7 +47,7 @@ La base guarda por ejecución el modo, origen manual/programado, responsable, co
 
 En **Historial de lecturas y cargas**, seleccionar una fila o pulsar **Ver envíos** abre un modal con los archivos registrados de esa ejecución, incluidos los errores de lectura, y sus envíos a la API. Ambos listados tienen paginación. **Ver JSON** despliega el detalle justo debajo del envío seleccionado, con opciones para ocultarlo y descargarlo. Puede cerrarse el modal con el botón Cerrar, Escape o al pulsar fuera del modal.
 
-Los timestamps se guardan como `TIMESTAMPTZ` y se muestran en horario MX. Cada envío también conserva `sent_at_mx` con su zona horaria. `lastUploadAt` indica aceptación de un envío, no finalización de toda la ejecución.
+Los timestamps se guardan como `TIMESTAMPTZ` y se muestran en horario MX en el historial de ejecuciones. La próxima lectura usa la zona elegida para la marca. Cada envío también conserva `sent_at_mx` con su zona horaria. `lastUploadAt` indica aceptación de un envío, no finalización de toda la ejecución.
 
 El cuerpo JSON exacto enviado se cifra con AES-256-GCM, usando `APP_SECRET_ENCRYPTION_KEY`, igual que las credenciales de los catálogos centrales. Las ejecuciones guardan las relaciones, sin copiar secretos, y consultan las credenciales vigentes al iniciar el procesamiento. Si una aplicación se elimina, se desactiva o deja de ser compatible, la ejecución falla antes de conectarse. La consulta/descarga expone el JSON con `auth_token` oculto. Las respuestas se depuran de tokens, contraseñas y secretos. No se publican archivos de auditoría en carpetas estáticas.
 

@@ -268,3 +268,12 @@ test('configuration and malformed CSV still fail instead of skipping rows', () =
   assert.throws(() => parseFile(row + '\n"unterminated', '0043.csv', config, 'full', reports));
   assert.deepEqual(reports, []);
 });
+
+test('daily schedules honor the configured zone across UTC midnight', () => {
+  const schedules = [{ time: '23:30', mode: 'delta' as const }];
+  for (const [zone, hour] of [['America/Mexico_City', '05'], ['America/Bogota', '04'], ['America/Costa_Rica', '05']]) {
+    const next = nextSchedule(schedules, new Date('2026-12-18T00:15:00Z'), zone);
+    assert.equal(next.at.toISOString(), '2026-12-18T' + hour + ':30:00.000Z');
+    assert.equal(next.mode, 'delta');
+  }
+});

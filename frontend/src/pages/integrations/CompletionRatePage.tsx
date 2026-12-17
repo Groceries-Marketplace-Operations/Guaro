@@ -1,3 +1,4 @@
+import BrandChanges from './BrandChanges';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -25,7 +26,7 @@ interface Brand extends Config {
 interface Destinations { dchatConfigured: boolean; closureDchatConfigured: boolean }
 
 const views = {
-  config: 'Configuración', alerts: 'Alertas', closures: 'Cierres', decisions: 'Evaluaciones',
+  config: 'Configuración', alerts: 'Alertas', closures: 'Cierres', decisions: 'Evaluaciones', changes: 'Cambios',
 };
 
 function Toggle({ label, checked, ready, change }: {
@@ -81,7 +82,7 @@ function BrandConfiguration({ brand, dchatConfigured, closureDchatConfigured }: 
       {(Object.keys(views) as (keyof typeof views)[]).map(key => <button type="button" key={key}
         aria-pressed={view === key} onClick={() => setView(key)}>{views[key]}</button>)}
     </nav>
-    {view !== 'config' ? <StoreCrHistory key={view} brandId={brand.id} view={view} /> :
+    {view === 'changes' ? <BrandChanges key={brand.id} path={`/integrations/completion-rate/${brand.id}/changes`} /> : view !== 'config' ? <StoreCrHistory key={view} brandId={brand.id} view={view} /> :
       <form className="cr-config" onSubmit={event => { event.preventDefault(); save.mutate(); }}>
         {!brand.webhookReady && <p role="alert" className="cr-notice">Para activar estas funciones, asocia la marca a una aplicación con un DiDi Order Webhook activo. <Link to="/applications">Ver aplicaciones</Link> · <Link to={`/brands/${brand.id}`}>Ver marca</Link></p>}
         <fieldset disabled={!canEdit || save.isPending}>

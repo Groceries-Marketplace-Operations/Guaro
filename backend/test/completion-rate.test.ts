@@ -153,19 +153,23 @@ test('order detail persists every mapped cancellation and never retries excluded
 
 const dto = { crAlertsEnabled: true, crBaselineCancelRate: 10, crDeviationPoints: 15, crMinOrders: 10 };
 test('configuration requires an existing active application webhook and shared D-Chat destination', async () => {
+  const actor = { id: 'actor', email: 'editor@example.com' };
+  const audits: any[] = [];
+  const brandConfigChange = { create: async ({ data }: any) => audits.push(data) };
   const brand: any = { application: null };
   let writes = 0;
-  const prisma: any = { brand: { findFirst: async () => brand, update: async () => { writes++; } } };
-  prisma.$transaction = (fn: any) => fn({ brand: prisma.brand, $executeRaw: async () => 1 });
+  const prisma: any = { brand: { findFirst: async () => brand, update: async () => { writes++; return dto; } } };
+  prisma.$transaction = (fn: any) => fn({ brandConfigChange, brand: prisma.brand, $executeRaw: async () => 1 });
   const service = new CompletionRateService(prisma, config);
-  await assert.rejects(() => service.update('brand', dto));
+  await assert.rejects(() => service.update('brand', dto, actor));
   brand.application = { orderWebhookCreatedAt: new Date(), orderWebhookTokenHash: 'hash', deletedAt: null, orderWebhookDisabledAt: new Date() };
-  await assert.rejects(() => service.update('brand', dto));
+  await assert.rejects(() => service.update('brand', dto, actor));
   brand.application.orderWebhookDisabledAt = null;
-  await service.update('brand', dto);
+  await service.update('brand', dto, actor);
+  assert.equal(audits[0].section, 'cr');
   assert.equal(writes, 1);
-  await assert.rejects(() => new CompletionRateService(prisma, new ConfigService()).update('brand', dto));
-  await assert.rejects(() => service.update('brand', { ...dto, crBaselineCancelRate: 90 }));
+  await assert.rejects(() => new CompletionRateService(prisma, new ConfigService()).update('brand', dto, actor));
+  await assert.rejects(() => service.update('brand', { ...dto, crBaselineCancelRate: 90 }, actor));
 });
 
 test('monitoring isolates application and brand shops, uses half-open windows and deduplicates runs', async () => {

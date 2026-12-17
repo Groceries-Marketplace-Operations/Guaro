@@ -1,3 +1,4 @@
+import { Actor, changeHistory, recordChanges } from '../integrations/brand-config-change';
 ﻿import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
@@ -6,10 +7,10 @@ import { PrismaService } from '../prisma/prisma.service';
 import { SftpApiDto } from './sftp-api.dto';
 import { validateAdditionalProducts } from './sftp-api-products';
 import { resolveSftpApiApplications } from './sftp-api.credentials';
-import { columnIndex, MAPPING_FIELDS, Mode, nextSchedule, regexMatches, renamedFile, Schedule } from './sftp-api.util';
+import { columnIndex, MAPPING_FIELDS, Mode, MX_ZONE, nextSchedule, regexMatches, renamedFile, Schedule } from './sftp-api.util';
 
 export const RULE_SELECT = {
-  additionalProducts: true,
+  additionalProducts: true, timeZone: true,
   id: true, brandId: true, brand: { select: { brandName: true, brandId: true } },
   applicationId: true, sftpApplicationId: true,
   application: { select: { id: true, appName: true, appId: true, country: true, deletedAt: true } },
@@ -65,30 +66,50 @@ export class SftpApiService {
     return rule;
   }
 
-  async saveProducts(id: string, products: unknown) {
+  async changes(id: string, page: number) {
+    const rule = await this.detail(id);
+    return changeHistory(this.prisma, 'sftp', rule.brandId, page);
+  }
+
+  private async lockedRule(tx: Prisma.TransactionClient, id: string) {
+    await tx.$queryRaw`SELECT id FROM sftp_api_rule WHERE id = ${id}::uuid FOR UPDATE`;
+    const rule = await tx.sftpApiRule.findUnique({ where: { id } });
+    if (!rule) throw new NotFoundException('Configuración no encontrada');
+    return rule;
+  }
+
+  async saveProducts(id: string, products: unknown, actor: Actor) {
     let validated;
     try { validated = validateAdditionalProducts(products); }
     catch (error) { throw new BadRequestException((error as Error).message); }
-    await this.detail(id);
-    return this.prisma.sftpApiRule.update({ where: { id }, data: { additionalProducts: validated }, select: RULE_SELECT });
+    return this.prisma.$transaction(async tx => {
+      const before = await this.lockedRule(tx, id);
+      const result = await tx.sftpApiRule.update({ where: { id }, data: { additionalProducts: validated }, select: RULE_SELECT });
+      await recordChanges(tx, 'sftp', before.brandId, actor, before, result);
+      return result;
+    });
   }
 
-  async save(dto: SftpApiDto, actorId: string, id?: string) {
+  async save(dto: SftpApiDto, actor: Actor, id?: string) {
     this.validate(dto);
-    const existing = id ? await this.prisma.sftpApiRule.findUnique({ where: { id } }) : null;
-    if (id && !existing) throw new NotFoundException('Configuración no encontrada');
-    if (existing && existing.brandId !== dto.brandId) throw new BadRequestException('La marca de una integración no puede cambiar');
-    await resolveSftpApiApplications(this.prisma, dto);
-    const data = {
-      ...dto,
-      schedules: dto.schedules as unknown as Prisma.InputJsonValue,
-      mapping: dto.mapping as Prisma.InputJsonValue,
-      nextRunAt: dto.active ? nextSchedule(dto.schedules).at : null,
-    };
     try {
-      return id
-        ? await this.prisma.sftpApiRule.update({ where: { id }, data, select: RULE_SELECT })
-        : await this.prisma.sftpApiRule.create({ data: { ...data, createdById: actorId }, select: RULE_SELECT });
+      return await this.prisma.$transaction(async tx => {
+        const existing = id ? await this.lockedRule(tx, id) : null;
+        if (existing && existing.brandId !== dto.brandId) throw new BadRequestException('La marca de una integración no puede cambiar');
+        await resolveSftpApiApplications(tx, dto);
+        const timeZone = dto.timeZone ?? existing?.timeZone ?? MX_ZONE;
+        const data = {
+          ...dto, timeZone,
+          schedules: dto.schedules as unknown as Prisma.InputJsonValue,
+          mapping: dto.mapping as Prisma.InputJsonValue,
+          nextRunAt: dto.active ? nextSchedule(dto.schedules, new Date(), timeZone).at : null,
+        };
+        const result = id
+          ? await tx.sftpApiRule.update({ where: { id }, data, select: RULE_SELECT })
+          : await tx.sftpApiRule.create({ data: { ...data, createdById: actor.id }, select: RULE_SELECT });
+        await recordChanges(tx, 'sftp', dto.brandId, actor, existing, result);
+        return result;
+      });
     } catch (error) {
       if ((error as { code?: string }).code === 'P2002') throw new ConflictException('Esta marca ya tiene una configuración SFTP to API');
       throw error;
@@ -125,7 +146,7 @@ export class SftpApiService {
         await resolveSftpApiApplications(tx, rule);
         const busy = await tx.sftpApiRun.count({ where: { ruleId: id, status: { in: ['pending', 'running'] } } });
         if (busy) throw new ConflictException('La marca ya tiene una ejecución pendiente o en curso');
-        if (dueAt) await tx.sftpApiRule.update({ where: { id }, data: { nextRunAt: nextSchedule(rule.schedules as Schedule[]).at } });
+        if (dueAt) await tx.sftpApiRule.update({ where: { id }, data: { nextRunAt: nextSchedule(rule.schedules as Schedule[], new Date(), rule.timeZone).at } });
         return tx.sftpApiRun.create({ data: { ruleId: id, mode, trigger: dueAt ? 'scheduled' : 'manual', actorId,
           snapshot: JSON.parse(JSON.stringify(rule)) as Prisma.InputJsonValue }, select: RUN_SELECT });
       });

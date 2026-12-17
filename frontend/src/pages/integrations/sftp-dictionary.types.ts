@@ -67,6 +67,7 @@ export type Entry = {
     timezone: string;
   }[];
   sftpApiRules: {
+    timeZone: string;
     id: string;
     active: boolean;
     fileRegex: string;
