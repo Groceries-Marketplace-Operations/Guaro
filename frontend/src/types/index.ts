@@ -737,6 +737,9 @@ export interface AutoOpenPoolBrandMembership {
 }
 
 export interface AutoOpenPool {
+  lastExecution?: Pick<AutoOpenExecution, 'id' | 'createdAt' | 'dryRun' | 'status' | 'totalShops'
+    | 'shopsOpened' | 'shopsWouldOpen' | 'shopsUnverified' | 'shopsPendingVerification' | 'verificationStartedAt' | 'shopsSkippedEmergency'
+    | 'shopsSkippedCrClosure' | 'shopsFailed'> | null;
   id: string;
   managedKey?: string;
   name: string;
@@ -753,7 +756,22 @@ export interface AutoOpenPool {
   updatedAt: string;
 }
 
+export interface AutoOpenShopResult {
+  brandRunId: string;
+  brandRun: { brandName: string };
+  shopId: string;
+  appShopId: string;
+  shopName: string | null;
+  outcome: 'pending' | 'opened' | 'closed' | 'failed' | 'unverified' | 'emergency' | 'cr' | 'configuration' | 'simulation';
+  reason: string;
+  code: string | null;
+  recordedAt: string;
+}
+
 export interface AutoOpenExecution {
+  verificationStartedAt?: string | null;
+  shopsPendingVerification?: number;
+  shopsUnverified?: number | null;
   shopsSkippedCrClosure?: number;
   id: string;
   poolId: string;
@@ -795,6 +813,8 @@ export interface AutoOpenExecution {
 }
 
 export interface AutoOpenBrandExecution {
+  shopsPendingVerification?: number;
+  shopsUnverified?: number | null;
   shopsSkippedCrClosure?: number;
   id: string;
   executionId: string;

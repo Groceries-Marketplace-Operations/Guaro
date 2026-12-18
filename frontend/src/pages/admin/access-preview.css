@@ -1,0 +1,30 @@
+.access-scope, .access-hints {
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--blue-border);
+  background: var(--blue-bg);
+  font-size: 13px;
+  line-height: 1.48;
+}
+.access-scope-title, .access-row { display:flex; flex-wrap:wrap; gap:8px; justify-content:space-between; align-items:center }
+.access-scope p, .access-hints p { margin: 5px 0 9px; color: var(--text-secondary) }
+.access-scope summary { cursor: pointer; font-weight: 600; color:var(--blue-text) }
+.access-scope details[open] { max-height: 185px; overflow:auto }
+.access-scope details > div { margin-top: 10px }
+.access-scope ul { margin:4px 0; padding-left: 18px }
+.access-hints { border-color: var(--amber-border); background: var(--amber-bg) }
+.access-hints button { background: var(--surface); margin: 2px 6px 0 0 }
+.access-filters { display:grid; grid-template-columns:minmax(10rem,1fr) minmax(13rem,2fr) auto; align-items:end; gap:12px }
+.access-filters .form-input, .access-filters .form-select { margin: 4px 0 0 }
+.access-editor .modal-body { display:grid; gap:14px; min-height:290px }
+.access-choices { display:grid; gap:8px; grid-template-columns: repeat(auto-fit, minmax(min(260px,100%),1fr)) }
+.access-choice { display:flex; align-items:flex-start; gap:10px; border:1px solid var(--border); padding:12px; border-radius:10px; cursor:pointer }
+.access-choice:has(input:checked) { border-color:var(--blue-border); background:var(--blue-bg) }
+.access-choice:focus-within { outline: 2px solid var(--blue-text) }
+.access-choice small { display:block; font-size:12px; line-height:1.45; margin-top:4px; color:var(--text-secondary) }
+.access-choice input { flex-shrink:0; margin-top:3px }
+.access-toolbar { display:grid; gap:12px }
+.access-members { display:flex; gap:5px; flex-wrap:wrap; max-width:680px }
+.access-members details summary { cursor:pointer; font-size:12px; color:var(--text-secondary) }
+.access-members details[open] .access-members { padding-top:6px }
+@media (max-width: 680px) { .access-filters { grid-template-columns:1fr } }

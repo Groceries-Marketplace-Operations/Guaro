@@ -1,3 +1,4 @@
+import { ListAutoOpenResultsDto } from './dto/list-auto-open-results.dto';
 import {
   BadRequestException,
   ConflictException,
@@ -133,12 +134,24 @@ export class AutoOpenPoolsService {
   async list() {
     await this.ensureManagedKaPools();
     const pools = await this.prisma.autoOpenPool.findMany({
-      include: POOL_INCLUDE,
+      include: {
+        ...POOL_INCLUDE,
+        executions: {
+          orderBy: { createdAt: 'desc' }, take: 1,
+          select: {
+            id: true, createdAt: true, dryRun: true, status: true, totalShops: true,
+            shopsOpened: true, shopsWouldOpen: true, shopsUnverified: true,
+            shopsPendingVerification: true, verificationStartedAt: true,
+            shopsFailed: true, shopsSkippedEmergency: true, shopsSkippedCrClosure: true,
+          },
+        },
+      },
       orderBy: { createdAt: 'desc' },
     });
     const summaries = await this.selection.summarizePools(pools.map(pool => pool.id));
-    return pools.map(pool => ({
+    return pools.map(({ executions, ...pool }) => ({
       ...pool,
+      lastExecution: executions?.[0] ?? null,
       storeSummary: summaries.byPool.get(pool.id)
         ?? emptyAutoOpenStoreSummary(summaries.calculatedAt),
       brands: pool.brands.map(association => ({
@@ -396,6 +409,37 @@ export class AutoOpenPoolsService {
     return { data, total, page: safePage, limit: safeLimit };
   }
 
+  async listResults(poolId: string, executionId: string, query: ListAutoOpenResultsDto) {
+    const execution = await this.prisma.autoOpenExecution.findFirst({
+      where: { id: executionId, poolId }, select: { id: true },
+    });
+    if (!execution) throw new NotFoundException('Auto Open execution not found');
+    const limit = 25;
+    const page = query.page ?? 1;
+    const search = query.search?.trim();
+    const match = { contains: search, mode: Prisma.QueryMode.insensitive };
+    const filters: Record<string, string[]> = {
+      failed: ['closed', 'failed', 'configuration'], request_failed: ['failed'], skipped: ['emergency', 'cr'],
+    };
+    const where: Prisma.AutoOpenShopResultWhereInput = {
+      brandRun: { executionId },
+      brandRunId: query.brandRunId,
+      ...(query.outcome && { outcome: { in: filters[query.outcome] ?? [query.outcome] } }),
+      ...(search && { OR: [
+        { shopId: match }, { appShopId: match }, { shopName: match }, { brandRun: { brandName: match } },
+      ] }),
+    };
+    const [data, total] = await this.prisma.$transaction([
+      this.prisma.autoOpenShopResult.findMany({
+        where, take: limit, skip: (page - 1) * limit,
+        orderBy: [{ brandRun: { brandName: 'asc' } }, { shopId: 'asc' }, { brandRunId: 'asc' }],
+        include: { brandRun: { select: { brandName: true } } },
+      }),
+      this.prisma.autoOpenShopResult.count({ where }),
+    ]);
+    return { data, total, page, limit };
+  }
+
   async listStores(poolId: string, query: ListAutoOpenStoresDto) {
     await this.findOne(poolId);
     return this.selection.listPoolStores(poolId, query);
@@ -435,6 +479,7 @@ export class AutoOpenPoolsService {
           status: 'pending',
           dryRun: pool.dryRun,
           remoteWritesEnabled,
+          shopsUnverified: 0,
           scheduledSlot,
         },
       });

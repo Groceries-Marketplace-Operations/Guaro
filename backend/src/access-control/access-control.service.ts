@@ -8,6 +8,7 @@ import {
   PERMISSION_KEY_SET,
 } from './permission-catalog';
 import { PermissionAccessService } from './permission-access.service';
+import { isBusinessHoursPilot } from '../tasks/task-type-access';
 
 const EDITABLE_ROLES: readonly AccountRole[] = [
   AccountRole.user,
@@ -34,8 +35,8 @@ const ACCESS_AREAS = {
   },
   tasks: {
     name: 'Tareas',
-    visibilityPermissions: ['tasks.view', 'tasks.create'],
-    permissions: ['tasks.view', 'tasks.create', 'tasks.create_all_sections', 'tasks.assign', 'tasks.execute'],
+    visibilityPermissions: ['tasks.view', 'tasks.create', 'tasks.create_business_hours'],
+    permissions: ['tasks.view', 'tasks.create_business_hours', 'tasks.create', 'tasks.create_all_sections', 'tasks.assign', 'tasks.execute'],
   },
   brands: {
     name: 'Marcas y tiendas',
@@ -45,7 +46,7 @@ const ACCESS_AREAS = {
   admin: {
     name: 'Admin',
     visibilityPermissions: [
-      'applications.manage', 'applications.update', 'sftp_applications.manage', 'bpo.team', 'sections.manage',
+      'applications.manage', 'applications.update', 'sftp_applications.manage', 'bpo.team', 'sections.view', 'sections.manage',
       'settings.manage', 'system.manage', 'config.handlers', 'config.webhooks',
       'config.invitations', 'config.users',
     ],
@@ -105,15 +106,26 @@ export class AccessControlService {
   ) {}
 
   async matrix() {
-    const [sections, sectionRows, permissionRows, profileCounts, userOverrideCount] = await Promise.all([
+    const [sections, sectionRows, permissionRows, profileCounts, userOverrideCount, activeTypes] = await Promise.all([
       this.sections(),
       this.prisma.roleSectionAccess.findMany({ select: { role: true, sectionId: true } }),
       this.prisma.rolePermission.findMany({ select: { role: true, permission: true } }),
       this.prisma.roleSectionProfile.groupBy({ by: ['role'], _count: { _all: true } }),
       this.prisma.accountAccessProfile.count(),
+      this.prisma.taskType.findMany({
+        where: { active: true, deletedAt: null },
+        select: {
+          name: true, sectionId: true, active: true,
+          stepDefinitions: { select: { executionType: true, handler: { select: { name: true } } } },
+        },
+        orderBy: { name: 'asc' },
+      }),
     ]);
     return {
       catalog: PERMISSION_CATALOG,
+      creationTypes: activeTypes.map(type => ({
+        name: type.name, sectionId: type.sectionId, businessHours: isBusinessHoursPilot(type),
+      })),
       sections,
       userOverrideCount,
       roles: [...EDITABLE_ROLES, AccountRole.super_admin].map(role => ({
@@ -324,7 +336,7 @@ export class AccessControlService {
     const invalid = desired.filter(permission => !(area.permissions as readonly string[]).includes(permission));
     if (invalid.length) throw new BadRequestException(`Permissions outside ${area.name}: ${invalid.join(', ')}`);
     if (desired.length && !area.visibilityPermissions.some(permission => desired.includes(permission))) {
-      throw new BadRequestException(`Select at least one visible ${area.name} module`);
+      throw new BadRequestException(`Selecciona un permiso de consulta o acceso para abrir ${area.name}.`);
     }
 
     const profile = await this.accountProfile(accountId);

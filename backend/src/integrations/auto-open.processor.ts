@@ -3,18 +3,15 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AutoOpenStatus, Prisma } from '@prisma/client';
 import { Job, Queue } from 'bullmq';
-import { decrypt } from '../common/crypto.util';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   BATCH_SIZE,
   COOLDOWN_BATCH_MS,
-  DIDI_BASE,
-  fetchWithEndpointContext,
   getAuthToken,
-  parseJsonKeepingIds,
   sleep,
 } from '../queue/handlers/didi-food.util';
 import { WebhookSenderService } from '../webhooks/webhook-sender.service';
+import { OpeningEvidence, openingFailure, openingSecret, requestOpening } from './auto-open-verification';
 import { AutoOpenSelectionService } from './auto-open-selection.service';
 import { StoreOpeningGuardService } from './store-opening-guard.service';
 import { isEmergencyConflict } from './store-emergency-status';
@@ -34,6 +31,7 @@ interface ShopError {
 }
 
 interface CountryNotificationBrand {
+  shopsUnverified?: number;
   shopsSkippedCrClosure?: number;
   brandName: string;
   status: AutoOpenStatus;
@@ -48,6 +46,7 @@ interface CountryNotificationBrand {
 }
 
 interface CountryNotificationInput {
+  shopsUnverified?: number;
   shopsSkippedCrClosure?: number;
   executionId: string;
   poolName: string;
@@ -122,6 +121,7 @@ export function buildAutoOpenCountryNotification(input: CountryNotificationInput
     `**Abiertas:** ${input.shopsOpened}`,
     `**Protegidas por emergencias:** ${input.shopsSkippedEmergency}`,
     `**Protegidas por cierre CR:** ${input.shopsSkippedCrClosure ?? 0}`,
+    `**Sin confirmar:** ${input.shopsUnverified ?? 0}`,
     `**Fallidas:** ${input.shopsFailed}`,
     `**Inicio:** ${input.startedAt?.toISOString() ?? 'No disponible'}`,
     `**Fin:** ${input.finishedAt?.toISOString() ?? 'No disponible'}`,
@@ -137,6 +137,7 @@ export function buildAutoOpenCountryNotification(input: CountryNotificationInput
       + `procesadas ${run.shopsProcessed}/${run.totalShops} · `
       + `${input.dryRun ? 'abriría' : 'abiertas'} ${input.dryRun ? run.shopsWouldOpen : run.shopsOpened} · `
       + `emergencias ${run.shopsSkippedEmergency} · cierre CR ${run.shopsSkippedCrClosure ?? 0} · fallidas ${run.shopsFailed}`
+      + (run.shopsUnverified ? ` · sin confirmar ${run.shopsUnverified}` : '')
       + (run.errorMessage ? ` · error: ${oneLine(run.errorMessage, 220)}` : '');
   });
   const recordedErrors = input.brandRuns.flatMap(run => run.shopErrors.map(error => ({
@@ -176,6 +177,7 @@ export function buildAutoOpenCountryNotification(input: CountryNotificationInput
 }
 
 export interface BrandLog {
+  shopsUnverified?: number;
   shopsSkippedCrClosure?: number;
   brandName: string;
   shopsProcessed: number;
@@ -188,7 +190,7 @@ export interface BrandLog {
   shopErrors?: ShopError[];
 }
 
-function serializedShopErrors(value: Prisma.JsonValue): ShopError[] | undefined {
+export function serializedShopErrors(value: Prisma.JsonValue): ShopError[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const errors = value.filter((item): item is Prisma.JsonObject => (
     item !== null && !Array.isArray(item) && typeof item === 'object'
@@ -208,7 +210,7 @@ const TERMINAL_BRAND_STATUSES: AutoOpenStatus[] = [
   AutoOpenStatus.failed,
   AutoOpenStatus.cancelled,
 ];
-const MAX_RECORDED_SHOP_ERRORS = 20;
+export const MAX_RECORDED_SHOP_ERRORS = 20;
 
 export function buildEmergencyProtection(emergencies: Array<{
   brandId: string;
@@ -227,20 +229,6 @@ export function buildEmergencyProtection(emergencies: Array<{
   return { blockedBrands, blockedShopsByBrand };
 }
 
-async function openShop(authToken: string): Promise<void> {
-  const endpoint = 'POST /v1/shop/shop/setStatus';
-  const response = await fetchWithEndpointContext(endpoint, `${DIDI_BASE}/v1/shop/shop/setStatus`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ auth_token: authToken, biz_status: 1, auto_switch: 3 }),
-    signal: AbortSignal.timeout(8_000),
-  });
-  const body = parseJsonKeepingIds(await response.text());
-  if (!response.ok || body.errno !== 0) {
-    throw new Error(`${endpoint} failed: ${body.errmsg ?? `HTTP ${response.status}`} (errno=${body.errno ?? 'unknown'})`);
-  }
-}
-
 @Injectable()
 @Processor('auto-open', { concurrency: 3 })
 export class AutoOpenProcessor extends WorkerHost {
@@ -253,6 +241,7 @@ export class AutoOpenProcessor extends WorkerHost {
     @InjectQueue('auto-open') private readonly queue: Queue,
     private readonly selection: AutoOpenSelectionService,
     private readonly openingGuard: StoreOpeningGuardService,
+    @InjectQueue('auto-open-verification') private readonly verificationQueue: Queue,
   ) {
     super();
   }
@@ -263,6 +252,19 @@ export class AutoOpenProcessor extends WorkerHost {
       return;
     }
     await this.prepareExecution(job.data.executionId);
+  }
+
+  private async enqueueVerification(executionId: string) {
+    try {
+      await this.verificationQueue.add('verify-pool', { executionId }, {
+        jobId: 'auto-open-verify-' + executionId,
+        delay: 500, attempts: 3, backoff: { type: 'exponential', delay: 5000 },
+        removeOnComplete: true, removeOnFail: true,
+      });
+    } catch {
+      // The periodic recovery service reconciles running executions from durable checkpoints.
+      this.logger.warn('Auto Open verification will be requeued by recovery for ' + executionId);
+    }
   }
 
   async reconcileExecution(executionId: string): Promise<void> {
@@ -284,10 +286,18 @@ export class AutoOpenProcessor extends WorkerHost {
     const shopsSkippedEmergency = execution.brandRuns.reduce((total, run) => total + run.shopsSkippedEmergency, 0);
     const shopsSkippedCrClosure = execution.brandRuns.reduce((total, run) => total + (run.shopsSkippedCrClosure ?? 0), 0);
     const shopsFailed = execution.brandRuns.reduce((total, run) => total + run.shopsFailed, 0);
-    const allComplete = execution.totalBrands === completed;
-    const progressPercent = execution.totalBrands > 0
-      ? Math.min(100, Math.floor((completed / execution.totalBrands) * 100))
-      : 100;
+    const shopsUnverified = execution.brandRuns.reduce((n, run) => n + (run.shopsUnverified ?? 0), 0);
+    const shopsPendingVerification = execution.brandRuns.reduce((n, run) => n + (run.shopsPendingVerification ?? 0), 0);
+    const allComplete = execution.totalBrands === completed && completed === execution.brandRuns.length;
+    const verify = allComplete && shopsPendingVerification > 0;
+    const finished = allComplete && !verify;
+    // Once the barrier is crossed only the read worker may advance the counters.
+    if (execution.verificationStartedAt && !finished) {
+      if (verify) await this.enqueueVerification(executionId);
+      return;
+    }
+    const progressPercent = finished ? 100
+      : Math.floor((completed / Math.max(1, execution.totalBrands)) * (execution.dryRun ? 100 : 50));
     const logs = {
       mode: execution.dryRun ? 'dry_run' : 'live',
       brands: execution.brandRuns.map(run => ({
@@ -298,21 +308,27 @@ export class AutoOpenProcessor extends WorkerHost {
         shopsSkippedEmergency: run.shopsSkippedEmergency,
         shopsSkippedCrClosure: run.shopsSkippedCrClosure ?? 0,
         shopsFailed: run.shopsFailed,
+        shopsUnverified: run.shopsUnverified ?? 0,
         ...(run.errorMessage ? { error: run.errorMessage } : {}),
         ...(serializedShopErrors(run.shopErrors) ? { shopErrors: serializedShopErrors(run.shopErrors) } : {}),
       })),
     } satisfies { mode: string; brands: BrandLog[] };
 
-    const finalStatus = brandsFailed > 0 || shopsFailed > 0
+    const finalStatus = brandsFailed > 0 || shopsFailed > 0 || shopsUnverified > 0
       ? AutoOpenStatus.partial_success
       : AutoOpenStatus.done;
-    const finishedAt = allComplete ? new Date() : null;
-    const errorMessage = brandsFailed || shopsFailed
-      ? `${brandsFailed} brand(s) with errors; ${shopsFailed} store opening(s) failed`
+    const finishedAt = finished ? new Date() : null;
+    const errorMessage = brandsFailed || shopsFailed || shopsUnverified
+      ? `${brandsFailed} brand(s) with errors; ${shopsFailed} store opening(s) failed; ${shopsUnverified} unverified`
       : null;
     const updated = await this.prisma.autoOpenExecution.updateMany({
-      where: { id: executionId, status: AutoOpenStatus.running },
+      where: {
+        id: executionId, status: AutoOpenStatus.running,
+        verificationStartedAt: execution.verificationStartedAt ?? null,
+      },
       data: {
+        ...(verify ? { verificationStartedAt: new Date(), currentBrand: null } : {}),
+        shopsPendingVerification,
         brandsCompleted: completed,
         brandsFailed,
         totalShops,
@@ -321,10 +337,11 @@ export class AutoOpenProcessor extends WorkerHost {
         shopsSkippedEmergency,
         shopsSkippedCrClosure,
         shopsFailed,
+        shopsUnverified,
         progressPercent,
         heartbeatAt: new Date(),
         logs: logs as unknown as Prisma.InputJsonValue,
-        ...(allComplete ? {
+        ...(finished ? {
           status: finalStatus,
           finishedAt,
           currentBrand: null,
@@ -332,7 +349,9 @@ export class AutoOpenProcessor extends WorkerHost {
         } : {}),
       },
     });
-    if (!allComplete || !updated.count) return;
+    if (!updated.count) return;
+    if (verify) await this.enqueueVerification(executionId);
+    if (!finished) return;
 
     if (execution.pool.webhookId) {
       await this.webhooks.sendToWebhook(
@@ -353,6 +372,7 @@ export class AutoOpenProcessor extends WorkerHost {
           shopsSkippedEmergency,
           shopsSkippedCrClosure,
           shopsFailed,
+          shopsUnverified,
           errorMessage,
           startedAt: execution.startedAt,
           finishedAt,
@@ -367,6 +387,7 @@ export class AutoOpenProcessor extends WorkerHost {
             shopsSkippedEmergency: run.shopsSkippedEmergency,
             shopsSkippedCrClosure: run.shopsSkippedCrClosure ?? 0,
             shopsFailed: run.shopsFailed,
+            shopsUnverified: run.shopsUnverified ?? 0,
             errorMessage: run.errorMessage,
             shopErrors: serializedShopErrors(run.shopErrors) ?? [],
           })),
@@ -493,7 +514,7 @@ export class AutoOpenProcessor extends WorkerHost {
       });
       const brandRun = await this.prisma.autoOpenBrandExecution.findUnique({
         where: { id: brandRunId },
-        select: { brandId: true, brandName: true },
+        select: { brandId: true, brandName: true, shopErrors: true },
       });
       if (!execution || execution.status !== AutoOpenStatus.running || !brandRun) {
         await this.prisma.autoOpenBrandExecution.updateMany({
@@ -516,7 +537,7 @@ export class AutoOpenProcessor extends WorkerHost {
           application: { select: { appId: true, appSecret: true, deletedAt: true } },
           shops: {
             where: { deletedAt: null },
-            select: { id: true, shopId: true, appShopId: true },
+            select: { id: true, shopId: true, appShopId: true, name: true },
             orderBy: [{ shopId: 'asc' }, { id: 'asc' }],
           },
         },
@@ -528,105 +549,114 @@ export class AutoOpenProcessor extends WorkerHost {
         });
         return;
       }
-      if (!brand.application || brand.application.deletedAt) {
-        await this.finishBrand(executionId, brandRunId, AutoOpenStatus.failed, {
-          totalShops: brand.shops.length, shopsProcessed: 0, shopsOpened: 0, shopsWouldOpen: 0,
-          shopsSkippedEmergency: 0, shopsFailed: 0, errorMessage: 'No active application linked', shopErrors: [],
-        });
-        return;
-      }
-
-      let appSecret = '';
-      if (!execution.dryRun) {
-        const encryptionKey = this.config.get<string>('APP_SECRET_ENCRYPTION_KEY') ?? '';
-        appSecret = encryptionKey ? decrypt(brand.application.appSecret, encryptionKey) : brand.application.appSecret;
-      }
-
-      let shopsProcessed = 0;
-      let shopsOpened = 0;
-      let shopsWouldOpen = 0;
-      let shopsSkippedEmergency = 0;
-      let shopsSkippedCrClosure = 0;
-      let shopsFailed = 0;
-      const shopErrors: ShopError[] = [];
+      const previous = await this.prisma.autoOpenShopResult.findMany({
+        where: { brandRunId }, select: { shopId: true, outcome: true },
+      });
+      const completed = new Set(previous.map(row => row.shopId));
+      const remaining = brand.shops.filter(s => !completed.has(s.shopId));
+      const totalShops = previous.length + remaining.length;
+      const metrics = {
+        shopsPendingVerification: 0, shopsProcessed: 0, shopsOpened: 0, shopsWouldOpen: 0, shopsFailed: 0,
+        shopsSkippedEmergency: 0, shopsSkippedCrClosure: 0, shopsUnverified: 0,
+        shopErrors: serializedShopErrors(brandRun.shopErrors) ?? [],
+      };
+      const count = (outcome: string) => {
+        if (outcome === 'emergency') { metrics.shopsSkippedEmergency++; return; }
+        if (outcome === 'cr') { metrics.shopsSkippedCrClosure++; return; }
+        if (outcome === 'configuration') { metrics.shopsFailed++; return; }
+        metrics.shopsProcessed++;
+        metrics.shopsWouldOpen++;
+        if (outcome === 'pending') metrics.shopsPendingVerification++;
+        else if (outcome === 'opened') metrics.shopsOpened++;
+        else if (outcome === 'unverified') metrics.shopsUnverified++;
+        else if (outcome !== 'simulation') metrics.shopsFailed++;
+      };
+      previous.forEach(row => count(row.outcome));
+      const app = brand.application && !brand.application.deletedAt ? brand.application : null;
+      const key = this.config.get<string>('APP_SECRET_ENCRYPTION_KEY') ?? '';
+      const secret = app && !execution.dryRun ? openingSecret(app.appSecret, key) : null;
 
       await this.prisma.autoOpenBrandExecution.update({
-        where: { id: brandRunId },
-        data: { totalShops: brand.shops.length },
+        where: { id: brandRunId }, data: { totalShops, shopsUnverified: metrics.shopsUnverified },
       });
-      for (let index = 0; index < brand.shops.length; index += BATCH_SIZE) {
-        const batch = brand.shops.slice(index, index + BATCH_SIZE);
+      type Shop = typeof brand.shops[number];
+      for (let index = 0; index < remaining.length; index += BATCH_SIZE) {
+        const batch = remaining.slice(index, index + BATCH_SIZE);
+        const results: Prisma.AutoOpenShopResultCreateManyInput[] = [];
+        const record = (shop: Shop, evidence: OpeningEvidence) => {
+          const { outcome, reason, code } = evidence;
+          results.push({ brandRunId, shopId: shop.shopId, appShopId: shop.appShopId,
+            shopName: shop.name, recordedAt: new Date(), outcome, reason, code });
+          count(outcome);
+          if (['failed', 'closed', 'configuration', 'unverified'].includes(outcome)
+              && metrics.shopErrors.length < MAX_RECORDED_SHOP_ERRORS) {
+            metrics.shopErrors.push({ shopId: shop.shopId, appShopId: shop.appShopId,
+              error: reason + (code ? ' (' + code + ')' : '') });
+          }
+        };
         const protection = await this.selection.emergencyProtectionForBatch(
-          brand.id,
-          batch.map(shop => shop.id),
+          brand.id, batch.map(shop => shop.id),
         );
         const crProtected = await this.openingGuard.crProtectedShops(batch.map(shop => shop.id));
-
         for (const shop of batch) {
-          if (protection.blockAll || protection.blockedShopIds.has(shop.id)) {
-            shopsSkippedEmergency++;
+          if (!app) {
+            record(shop, { outcome: 'configuration', reason: 'configuration' });
             continue;
           }
-          if (crProtected.has(shop.id)) { shopsSkippedCrClosure++; continue; }
-          shopsProcessed++;
-          shopsWouldOpen++;
-          if (execution.dryRun) continue;
-
+          if (protection.blockAll || protection.blockedShopIds.has(shop.id)) {
+            record(shop, { outcome: 'emergency', reason: 'emergency' });
+            continue;
+          }
+          if (crProtected.has(shop.id)) {
+            record(shop, { outcome: 'cr', reason: 'cr' });
+            continue;
+          }
+          if (execution.dryRun) {
+            record(shop, { outcome: 'simulation', reason: 'simulation' });
+            continue;
+          }
+          if (!secret) {
+            record(shop, { outcome: 'failed', reason: 'auth' });
+            continue;
+          }
+          let stage: 'auth' | 'guard' | 'write' = 'auth';
           try {
-            const token = await getAuthToken(
-              brand.application.appId,
-              appSecret,
-              shop.appShopId,
-              AbortSignal.timeout(30_000),
-            );
+            const token = await getAuthToken(app.appId, secret, shop.appShopId, AbortSignal.timeout(30_000));
+            stage = 'guard';
             if (await this.selection.hasLiveEmergency(brand.id, shop.id)) {
-              shopsProcessed--;
-              shopsWouldOpen--;
-              shopsSkippedEmergency++;
+              record(shop, { outcome: 'emergency', reason: 'emergency' });
               continue;
             }
             await this.openingGuard.withOpeningPermit({
-              shopId: shop.id,
-              operation: 'auto_open',
-              execute: () => openShop(token),
+              shopId: shop.id, operation: 'auto_open',
+              execute: () => {
+                stage = 'write';
+                return requestOpening(token);
+              },
             });
-            shopsOpened++;
+            record(shop, { outcome: 'pending', reason: 'pending' });
           } catch (error) {
             if (isCrClosureConflict(error)) {
-              shopsProcessed--;
-              shopsWouldOpen--;
-              shopsSkippedCrClosure++;
+              record(shop, { outcome: 'cr', reason: 'cr' });
               continue;
             }
             if (isEmergencyConflict(error)) {
-              shopsProcessed--;
-              shopsWouldOpen--;
-              shopsSkippedEmergency++;
+              record(shop, { outcome: 'emergency', reason: 'emergency' });
               continue;
             }
-            shopsFailed++;
-            if (shopErrors.length < MAX_RECORDED_SHOP_ERRORS) {
-              shopErrors.push({ shopId: shop.shopId, appShopId: shop.appShopId, error: (error as Error).message });
-            }
+            record(shop, openingFailure(error, stage));
           }
         }
-
-        await this.checkpointBrand(executionId, brandRunId, brand.brandName, {
-          shopsProcessed, shopsOpened, shopsWouldOpen, shopsSkippedEmergency, shopsSkippedCrClosure, shopsFailed, shopErrors,
-        });
-        if (!execution.dryRun && index + BATCH_SIZE < brand.shops.length) await sleep(COOLDOWN_BATCH_MS);
+        await this.checkpointBrand(executionId, brandRunId, brand.brandName, metrics, results);
+        if (!execution.dryRun && app && index + BATCH_SIZE < remaining.length) await sleep(COOLDOWN_BATCH_MS);
       }
 
-      await this.finishBrand(executionId, brandRunId, shopsFailed ? AutoOpenStatus.partial_success : AutoOpenStatus.done, {
-        totalShops: brand.shops.length,
-        shopsSkippedCrClosure,
-        shopsProcessed,
-        shopsOpened,
-        shopsWouldOpen,
-        shopsSkippedEmergency,
-        shopsFailed,
-        errorMessage: shopsFailed ? `${shopsFailed} store opening(s) failed` : null,
-        shopErrors,
+      const issues = metrics.shopsFailed + metrics.shopsUnverified;
+      const status = !app ? AutoOpenStatus.failed : issues ? AutoOpenStatus.partial_success : AutoOpenStatus.done;
+      await this.finishBrand(executionId, brandRunId, status, {
+        totalShops, ...metrics,
+        errorMessage: !app ? 'No active application linked' : issues
+          ? metrics.shopsFailed + ' failed, ' + metrics.shopsUnverified + ' unverified' : null,
       });
     } catch (error) {
       const message = (error as Error).message;
@@ -640,6 +670,8 @@ export class AutoOpenProcessor extends WorkerHost {
     brandRunId: string,
     brandName: string,
     metrics: {
+      shopsPendingVerification: number;
+      shopsUnverified: number;
       shopsSkippedCrClosure: number;
       shopsProcessed: number;
       shopsOpened: number;
@@ -648,8 +680,10 @@ export class AutoOpenProcessor extends WorkerHost {
       shopsFailed: number;
       shopErrors: ShopError[];
     },
+    results: Prisma.AutoOpenShopResultCreateManyInput[],
   ) {
     await this.prisma.$transaction([
+      this.prisma.autoOpenShopResult.createMany({ data: results }),
       this.prisma.autoOpenBrandExecution.update({
         where: { id: brandRunId },
         data: { ...metrics, shopErrors: metrics.shopErrors as unknown as Prisma.InputJsonValue },
@@ -666,6 +700,8 @@ export class AutoOpenProcessor extends WorkerHost {
     brandRunId: string,
     status: AutoOpenStatus,
     data: Partial<{
+      shopsPendingVerification: number;
+      shopsUnverified: number;
       shopsSkippedCrClosure: number;
       totalShops: number;
       shopsProcessed: number;

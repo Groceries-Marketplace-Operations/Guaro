@@ -4,9 +4,10 @@ import Topbar from '../../components/layout/Topbar';
 import Modal from '../../components/ui/Modal';
 import { integrationsApi, webhooksApi, brandsApi } from '../../api';
 import { intlLocaleForLang, useLang, useT } from '../../i18n';
-import type { AutoOpenCapabilities, AutoOpenPool, AutoOpenExecution, Webhook, Brand, Country } from '../../types';
+import type { AutoOpenCapabilities, AutoOpenPool, Webhook, Brand, Country } from '../../types';
 import AutoOpenPoolStoresExplorer from './AutoOpenPoolStoresExplorer';
 import './auto-open.css';
+import { LastOpening, OpenGuide, OpeningHistory } from './AutoOpenResults';
 
 type ApiErr = { response?: { data?: { message?: string | string[] } } };
 function errMsg(e: unknown) {
@@ -28,21 +29,6 @@ function fmtHour(h: number) {
 
 const COUNTRIES: Country[] = ['CO', 'MX', 'CR'];
 const HOURS = Array.from({ length: 24 }, (_, i) => i);
-
-const statusColor: Record<string, string> = {
-  pending: 'var(--text-muted)',
-  running: 'var(--orange)',
-  done:    'var(--green-text)',
-  failed:  'var(--red)',
-  partial_success: 'var(--amber-text)',
-};
-const statusBg: Record<string, string> = {
-  pending: 'var(--surface-2)',
-  running: 'var(--orange-muted)',
-  done:    'var(--green-bg)',
-  failed:  'var(--red-bg)',
-  partial_success: 'var(--amber-bg)',
-};
 
 // ── Brand search multi-select ─────────────────────────────────────────────────
 interface BrandSearchProps {
@@ -218,6 +204,7 @@ export default function IntegrationsPage() {
   const [err, setErr]                   = useState('');
   const [saveNotice, setSaveNotice]     = useState('');
   const [runningId, setRunningId]       = useState<string | null>(null);
+  const [runKey, setRunKey] = useState(0);
   const [selectedPoolId, setSelectedPoolId] = useState<string | null>(null);
   const [deletingId, setDeletingId]     = useState<string | null>(null);
   const autoOpenTabRef = useRef<HTMLButtonElement>(null);
@@ -232,7 +219,8 @@ export default function IntegrationsPage() {
 
   const { data: pools = [], isLoading } = useQuery<AutoOpenPool[]>({
     queryKey: ['auto-open-pools'],
-    refetchInterval: 60_000,
+    refetchInterval: query => query.state.data?.some(pool =>
+      pool.lastExecution?.status === 'running' || pool.lastExecution?.status === 'pending') ? 8000 : 60_000,
     queryFn: () => integrationsApi.listPools().then(r => r.data as AutoOpenPool[]),
   });
 
@@ -254,13 +242,6 @@ export default function IntegrationsPage() {
     enabled: modalOpen,
   });
   const allBrands = brandsResult?.data ?? [];
-
-  const { data: executionsResult } = useQuery<{ data: AutoOpenExecution[] }>({
-    queryKey: ['auto-open-executions', selectedPoolId],
-    queryFn: () => integrationsApi.listExecutions(selectedPoolId!).then(r => r.data as { data: AutoOpenExecution[] }),
-    enabled: !!selectedPoolId,
-  });
-  const executions = executionsResult?.data ?? [];
 
   const filteredBrands = editingPool?.managedKey
     ? allBrands.filter(brand => brand.kaType === 'KA')
@@ -378,6 +359,8 @@ export default function IntegrationsPage() {
     try {
       await integrationsApi.runPool(pool.id);
       setSelectedPoolId(pool.id);
+      setRunKey(value => value + 1);
+      qc.invalidateQueries({ queryKey: ['auto-open-pools'] });
       qc.invalidateQueries({ queryKey: ['auto-open-executions', pool.id] });
     } catch (error) {
       setErr(errMsg(error));
@@ -431,8 +414,10 @@ export default function IntegrationsPage() {
       <main className="main-content auto-open-page">
         <div className="page-header auto-open-page-header">
           <div className="page-header-info">
-            <h1>{t('nav.integrations')}</h1>
-            <p>{t('pages.integrations.subtitle')}</p>
+            <h1>{tab === 'auto-open' ? t('nav.autoOpenStores') : t('nav.integrations')}</h1>
+            <p>{tab === 'notify' ? t('pages.integrations.notifySubtitle')
+              : lang === 'es' ? 'Programa las aperturas y revisa el resultado de cada tienda en DiDi.'
+              : lang === 'zh-CN' ? '安排开店并查看各店铺在 DiDi 的结果。' : 'Schedule openings and review DiDi results for each store.'}</p>
           </div>
           {tab === 'auto-open' && (
             <button className="btn btn-primary" onClick={openCreate}>
@@ -460,7 +445,7 @@ export default function IntegrationsPage() {
               notifyTabRef.current?.focus();
             }}
           >
-            {t('nav.autoOpenStores')}
+            {lang === 'es' ? 'Cobertura y resultados' : lang === 'zh-CN' ? '覆盖和结果' : 'Coverage and results'}
           </button>
           <button
             type="button"
@@ -506,6 +491,7 @@ export default function IntegrationsPage() {
               : t('pages.integrations.poolStores.checkingCapabilities')}
         </div>
 
+        <OpenGuide hasCR />
         {!isLoading && pools.length > 0 && (
           <div className="auto-open-overview" aria-label={t('pages.integrations.poolStores.overviewLabel')}>
             <div><span>{t('pages.integrations.poolStores.pools')}</span><strong>{number.format(pools.length)}</strong></div>
@@ -527,6 +513,7 @@ export default function IntegrationsPage() {
               crProtectedStores: 0,
               configurationBlockedStores: 0,
             };
+            const toggleResults = () => setSelectedPoolId(selectedPoolId === pool.id ? null : pool.id);
             const historyRegionId = `auto-open-history-${pool.id}`;
             return (
             <article key={pool.id} className="card auto-open-pool-card">
@@ -560,7 +547,7 @@ export default function IntegrationsPage() {
                     aria-expanded={selectedPoolId === pool.id}
                     aria-controls={historyRegionId}
                     aria-label={t('pages.integrations.poolStores.historyLabel', { pool: pool.name })}
-                    onClick={() => setSelectedPoolId(selectedPoolId === pool.id ? null : pool.id)}
+                    onClick={toggleResults}
                   >
                     {selectedPoolId === pool.id ? t('pages.integrations.hideHistory') : t('pages.integrations.viewHistory')}
                   </button>
@@ -609,20 +596,10 @@ export default function IntegrationsPage() {
                 pool={pool}
               />
 
-              {selectedPoolId === pool.id && (
-                <div id={historyRegionId} className="auto-open-history">
-                  <div style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 10 }}>
-                    {t('pages.integrations.executionHistory')}
-                  </div>
-                  {executions.length === 0 ? (
-                    <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>{t('pages.integrations.noExecutions')}</p>
-                  ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      {executions.map(ex => <ExecutionRow key={ex.id} execution={ex} t={t} />)}
-                    </div>
-                  )}
-                </div>
-              )}
+              <LastOpening run={pool.lastExecution} toggle={toggleResults} expanded={selectedPoolId === pool.id} />
+              <div id={historyRegionId}>
+                {selectedPoolId === pool.id && <OpeningHistory key={runKey} pool={pool} />}
+              </div>
             </article>
           );})}
         </div>
@@ -864,108 +841,5 @@ export default function IntegrationsPage() {
         </Modal>
       )}
     </>
-  );
-}
-
-function ExecutionRow({ execution, t }: { execution: AutoOpenExecution; t: (k: string) => string }) {
-  const [expanded, setExpanded] = useState(false);
-  const detailId = `auto-open-execution-detail-${execution.id}`;
-  const detailBrands = execution.brandRuns?.length
-    ? execution.brandRuns.map(run => ({
-      brandName: run.brandName,
-      shopsProcessed: run.shopsProcessed,
-      shopsOpened: run.shopsOpened,
-      shopsWouldOpen: run.shopsWouldOpen,
-      shopsSkippedEmergency: run.shopsSkippedEmergency,
-      shopsSkippedCrClosure: run.shopsSkippedCrClosure ?? 0,
-      shopsFailed: run.shopsFailed,
-      error: run.errorMessage,
-      shopErrors: run.shopErrors,
-      status: run.status,
-    }))
-    : (execution.logs?.brands ?? []).map(run => ({ ...run, status: run.error ? 'failed' : 'done' }));
-  const hasDetails = detailBrands.length > 0;
-  const dur = execution.startedAt && execution.finishedAt
-    ? Math.round((new Date(execution.finishedAt).getTime() - new Date(execution.startedAt).getTime()) / 1000)
-    : null;
-
-  return (
-    <div style={{ border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden' }}>
-      <button
-        type="button"
-        className="auto-open-execution-summary"
-        onClick={() => hasDetails && setExpanded(e => !e)}
-        disabled={!hasDetails}
-        aria-expanded={hasDetails ? expanded : undefined}
-        aria-controls={hasDetails ? detailId : undefined}
-        aria-label={hasDetails ? t('pages.integrations.poolStores.executionDetailsLabel') : undefined}
-      >
-        <span style={{
-          fontSize: '0.68rem', fontWeight: 700, padding: '2px 7px', borderRadius: 999, flexShrink: 0,
-          background: statusBg[execution.status], color: statusColor[execution.status],
-        }}>
-          {execution.status}
-        </span>
-        <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', flexShrink: 0 }}>
-          {new Date(execution.createdAt).toLocaleString()}
-        </span>
-        <span style={{ fontSize: '0.68rem', fontWeight: 700, color: execution.dryRun ? 'var(--blue-text)' : 'var(--red-text)' }}>
-          {execution.dryRun ? 'DRY RUN' : 'LIVE'}
-        </span>
-        {execution.status === 'running' && execution.totalBrands > 0 && (
-          <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--blue-text)' }}>
-            {execution.progressPercent}% · {execution.brandsCompleted}/{execution.totalBrands} marcas
-            {execution.currentBrand ? ` · ${execution.currentBrand}` : ''}
-          </span>
-        )}
-        {['done', 'partial_success'].includes(execution.status) && (
-          <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--green-text)' }}>
-            {execution.dryRun
-              ? `${execution.shopsWouldOpen}/${execution.totalShops} abriría`
-              : `${execution.shopsOpened}/${execution.totalShops} ${t('pages.integrations.shopsOpened')}`}
-            {execution.shopsSkippedEmergency > 0 ? ` · ${execution.shopsSkippedEmergency} protegidas` : ''}
-            {(execution.shopsSkippedCrClosure ?? 0) > 0 ? ` · ${execution.shopsSkippedCrClosure} protegidas por CR` : ''}
-            {execution.shopsFailed > 0 ? ` · ${execution.shopsFailed} fallidas` : ''}
-          </span>
-        )}
-        {execution.status === 'failed' && execution.errorMessage && (
-          <span style={{ fontSize: '0.78rem', color: 'var(--red)' }}>{execution.errorMessage}</span>
-        )}
-        {dur !== null && (
-          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginLeft: 'auto' }}>{dur}s</span>
-        )}
-        {hasDetails && (
-          <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', flexShrink: 0 }}>{expanded ? '▲' : '▼'}</span>
-        )}
-      </button>
-      {expanded && hasDetails && (
-        <div id={detailId} style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 4 }}>
-          {detailBrands.map((b, i) => (
-            <div key={i} style={{ padding: '4px 0', borderBottom: '1px solid var(--border)' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.8rem', flexWrap: 'wrap' }}>
-                <span style={{ color: b.error ? 'var(--red-text)' : b.status === 'running' ? 'var(--blue-text)' : 'var(--green-text)', fontWeight: 700, flexShrink: 0 }}>
-                  {b.error ? '✗' : b.status === 'running' ? '…' : '✓'}
-                </span>
-                <span style={{ fontWeight: 500 }}>{b.brandName}</span>
-                {b.error
-                  ? <span style={{ color: 'var(--red)', fontSize: '0.75rem' }}>{b.error}</span>
-                  : <span style={{ color: 'var(--text-muted)' }}>
-                    {execution.dryRun ? `${b.shopsWouldOpen}/${b.shopsProcessed} abriría` : `${b.shopsOpened}/${b.shopsProcessed} abiertas`}
-                    {b.shopsSkippedEmergency > 0 ? ` · ${b.shopsSkippedEmergency} protegidas` : ''}
-                    {(b.shopsSkippedCrClosure ?? 0) > 0 ? ` · ${b.shopsSkippedCrClosure} protegidas por CR` : ''}
-                    {(b.shopsFailed ?? 0) > 0 ? ` · ${b.shopsFailed} fallidas` : ''}
-                  </span>
-                }
-              </div>
-              {b.shopErrors?.slice(0, 5).map((shopError, index) => (
-                <div key={`${shopError.shopId}-${index}`} style={{ marginLeft: 24, color: 'var(--red)', fontSize: '0.72rem' }}>
-                  {shopError.shopId}: {shopError.error}
-                </div>
-              ))}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
   );
 }

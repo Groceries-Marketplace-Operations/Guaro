@@ -6,6 +6,7 @@ import { JwtUser } from '../auth/types/jwt-user.interface';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
+import { RequireWriteAccess } from '../auth/guards/write-access.guard';
 import { Permissions } from '../access-control/permissions.decorator';
 import { CreateScheduleDto } from './dto/create-schedule.dto';
 import { CreateShopDto } from './dto/create-shop.dto';
@@ -48,42 +49,49 @@ export class ShopsController {
   }
 
   @Post()
+  @RequireWriteAccess('brands.update', 'brands.create')
   @Roles(AccountRole.admin, AccountRole.super_admin, AccountRole.bpo)
   create(@CurrentUser() u: JwtUser, @Body() dto: CreateShopDto) {
     return this.shopsService.create(dto, u.id);
   }
 
   @Post('batch')
+  @RequireWriteAccess('brands.update', 'brands.create')
   @Roles(AccountRole.admin, AccountRole.super_admin, AccountRole.bpo)
   createBatch(@CurrentUser() u: JwtUser, @Body() body: CreateShopsBatchDto) {
     return this.shopsService.createBatch(body.shops, u.id);
   }
 
   @Patch('batch-status')
+  @RequireWriteAccess('brands.update', 'brands.create')
   @Roles(AccountRole.admin, AccountRole.super_admin, AccountRole.bpo)
   batchStatus(@Body() body: { ids: string[]; status: ShopStatus }) {
     return this.shopsService.batchUpdateStatus(body.ids, body.status);
   }
 
   @Patch(':id')
+  @RequireWriteAccess('brands.update', 'brands.create')
   @Roles(AccountRole.admin, AccountRole.super_admin, AccountRole.bpo)
   update(@Param('id') id: string, @Body() dto: UpdateShopDto) {
     return this.shopsService.update(id, dto);
   }
 
   @Delete(':id')
+  @RequireWriteAccess('brands.delete')
   @Roles(AccountRole.admin, AccountRole.super_admin)
   remove(@Param('id') id: string) {
     return this.shopsService.remove(id);
   }
 
   @Post(':id/schedules')
+  @RequireWriteAccess('brands.update')
   @Roles(AccountRole.admin, AccountRole.super_admin)
   addSchedule(@Param('id') id: string, @Body() dto: CreateScheduleDto) {
     return this.shopsService.addSchedule(id, dto);
   }
 
   @Delete(':id/schedules/:scheduleId')
+  @RequireWriteAccess('brands.update')
   @Roles(AccountRole.admin, AccountRole.super_admin)
   removeSchedule(@Param('id') id: string, @Param('scheduleId') scheduleId: string) {
     return this.shopsService.removeSchedule(id, scheduleId);

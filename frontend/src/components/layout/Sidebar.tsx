@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from 'react';
 import { NavLink } from 'react-router-dom';
 import { useAuth } from '../../auth/AuthContext';
 import { useT } from '../../i18n';
-import { hasAnyPermission, hasPermission, sftpProcessingReadPermissions } from '../../auth/permissions';
+import { canStartTask, hasAnyPermission, hasPermission, sftpProcessingReadPermissions } from '../../auth/permissions';
 import { useStoreOnboardingFeature } from '../../pages/integrations/useStoreOnboardingFeature';
 import { useSidebar } from './SidebarContext';
 
@@ -84,7 +84,7 @@ export default function Sidebar() {
   const sftpAdmin = isSA || roles.includes('admin');
   const canSftpProcessing = sftpAdmin && hasAnyPermission(account, sftpProcessingReadPermissions);
   const canStockAndDictionary = sftpAdmin && hasPermission(account, 'integrations.sftp_processing');
-  const isDirector = roles.includes('director');
+  const canManageSftp = sftpAdmin && hasPermission(account, 'sftp_applications.manage');
   const can = (permission: string) => hasPermission(account, permission);
   const isStoreOnboardingOperator = roles.some(role => ['user', 'bpo', 'director', 'admin', 'super_admin'].includes(role));
   const canManageStoreOnboarding = can('system.manage');
@@ -94,12 +94,12 @@ export default function Sidebar() {
     'integrations.completion_rate',
     'integrations.forced_open', 'integrations.auto_stores_fetch', 'integrations.auto_menu_fetch',
     'integrations.auto_turn_off', 'integrations.emergencies', 'integrations.promotions_sftp',
-    'integrations.custom', 'integrations.promotion_api', 'integrations.promotion_api.execute', 'integrations.sftp_api',
+    'integrations.custom', 'integrations.promotion_api', ...(sftpAdmin ? ['integrations.promotion_api.execute'] : []), 'integrations.sftp_api',
   ];
   const configPermissions = ['config.handlers', 'config.webhooks', 'config.invitations', 'config.users'];
-  const canCreate = can('tasks.create') && !isDirector;
-  const showAdmin = isSA || hasAnyPermission(account, [
-    'applications.manage', 'applications.update', 'sftp_applications.manage', 'bpo.team', 'sections.manage',
+  const canCreate = canStartTask(account);
+  const showAdmin = isSA || canManageSftp || hasAnyPermission(account, [
+    'applications.manage', 'applications.update', 'bpo.team', 'sections.manage',
     'settings.manage', 'system.manage', ...configPermissions,
   ]);
 
@@ -194,7 +194,7 @@ export default function Sidebar() {
           {can('integrations.forced_open') && <NavLink to="/integrations/auto-open" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
             <IconBriefcase /> {t('nav.autoOpenStores')}
           </NavLink>}
-          {can('integrations.forced_open') && <NavLink to="/integrations/forced-open" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
+          {(isSA || roles.includes('admin')) && can('integrations.forced_open') && <NavLink to="/integrations/forced-open" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
             <IconBriefcase /> {t('nav.forcedOpenStores')}
           </NavLink>}
           {can('integrations.auto_stores_fetch') && <NavLink to="/integrations/auto-stores-fetch" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
@@ -256,7 +256,7 @@ export default function Sidebar() {
               <IconClipboard /> {t('nav.orderWebhookLogs')}
             </NavLink>
           )}
-          {can('sftp_applications.manage') && <NavLink to="/sftp-applications" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
+          {canManageSftp && <NavLink to="/sftp-applications" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
             <IconApp /> {t('nav.sftpApplications')}
           </NavLink>}
           {can('bpo.team') && (

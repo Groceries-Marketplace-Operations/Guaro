@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useAuth } from '../../auth/AuthContext';
+import { hasPermission } from '../../auth/permissions';
 import client from '../../api/client';
 import { hoursGuide } from './hours-guide';
 import { useHoursUi } from './hours-ui';
@@ -262,6 +264,8 @@ function Impact({groups}:{groups:Group[]}) {
 
 export default function SpecialHours({taskTypeId}:{taskTypeId:string}) {
   const {t,locale,lang}=useHoursUi();
+  const {account}=useAuth();
+  const canViewTasks=hasPermission(account,'tasks.view');
   const examples=hoursGuide(lang);
   const base='/tasks/special-hours/'+taskTypeId;
   const picker=useRef<HTMLInputElement>(null);
@@ -359,10 +363,12 @@ export default function SpecialHours({taskTypeId}:{taskTypeId:string}) {
       <h2>{created.scheduleAt?t('Update scheduled'):t('Tasks by brand')}</h2>
       {created.scheduleAt&&created.timeZone&&<p><b>{describeTiming(created.scheduleAt,created.timeZone,locale)}</b></p>}
       {created.simulation&&<p className="hp-sim">{t('Local simulation. Nothing will be sent to DiDi.')}</p>}
-      <p>{t('Open a task to review the results for each store.')}</p>
+      {canViewTasks && <p>{t('Open a task to review the results for each store.')}</p>}
       {created.tasks.map(task=><div className="hours-link" key={task.id}>
-        <Link to={'/tasks/'+task.id}>{task.brand} · {task.weekly?t('Permanent hours'):t('Special dates')}</Link>
-        <span>{task.activationFailed ? t('Check task activation') : task.blocked ? t('Awaiting brand activation') : task.scheduled?t('Scheduled'):t('View task')}</span>
+        {canViewTasks
+          ? <Link to={'/tasks/'+task.id}>{task.brand} · {task.weekly?t('Permanent hours'):t('Special dates')}</Link>
+          : <span>{task.brand} · {task.weekly?t('Permanent hours'):t('Special dates')} · {task.id}</span>}
+        <span>{task.activationFailed ? t('Check task activation') : task.blocked ? t('Awaiting brand activation') : task.scheduled?t('Scheduled'):canViewTasks?t('View task'):null}</span>
       </div>)}
       <button type="button" className="btn btn-ghost hp-again" onClick={clear}>{t('New upload')}</button>
     </section> : <>

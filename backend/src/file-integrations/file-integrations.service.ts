@@ -372,7 +372,11 @@ export class FileIntegrationsService {
     currentFilterMode?: string,
   ): Promise<Prisma.FileIntegrationRuleUncheckedCreateInput> {
     const app = await this.prisma.sftpApplication.findFirst({
-      where: { id: dto.sftpApplicationId, deletedAt: null }, select: { id: true, name: true, active: true },
+      where: {
+        id: dto.sftpApplicationId, deletedAt: null,
+        ...(dto.kind === FileIntegrationKind.complex_promotion_reader && { purpose: 'promotions' }),
+      },
+      select: { id: true, name: true, active: true },
     });
     if (!app) throw new BadRequestException('SFTP application not found');
     if ((dto.kind === FileIntegrationKind.price_filter || dto.kind === FileIntegrationKind.stock_transform) && dto.active === true && !app.active) {

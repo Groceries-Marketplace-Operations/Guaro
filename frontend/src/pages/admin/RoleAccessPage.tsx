@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Topbar from '../../components/layout/Topbar';
 import { accessControlApi } from '../../api';
 import AreaAccessPanel from './AreaAccessPanel';
+import { AccessHints, CreationPreview } from './AccessPreview';
+import { accessError, refreshAccessPanels, type TaskDirectory } from './accessInsights';
 import type { AccountRole, Paginated } from '../../types';
 
 interface CatalogItem {
@@ -20,7 +22,7 @@ interface MatrixRole {
   permissions: string[];
   sectionIds: string[];
 }
-interface MatrixResponse {
+interface MatrixResponse extends TaskDirectory {
   catalog: CatalogItem[];
   sections: SectionItem[];
   roles: MatrixRole[];
@@ -140,11 +142,11 @@ function BaseRolePanel({ matrix }: { matrix: MatrixResponse }) {
     mutationFn: (payload: { role: AccountRole; permissions: string[]; sectionIds: string[] }) =>
       accessControlApi.updateRole(payload.role, { permissions: payload.permissions, sectionIds: payload.sectionIds }),
     onSuccess: async (_, variables) => {
-      await qc.invalidateQueries({ queryKey: ['access-control-matrix'] });
+      await refreshAccessPanels(qc);
       setDrafts(previous => { const next = { ...previous }; delete next[variables.role]; return next; });
       setMessage('Permisos base guardados. Los perfiles más específicos se mantienen sin cambios.');
     },
-    onError: () => setMessage('No se pudieron guardar los permisos base.'),
+    onError: error => setMessage(accessError(error, 'No se pudieron guardar los permisos base.')),
   });
   const toggle = (value: string, values: string[], setter: (next: string[]) => void) =>
     setter(values.includes(value) ? values.filter(item => item !== value) : [...values, value]);
@@ -160,6 +162,8 @@ function BaseRolePanel({ matrix }: { matrix: MatrixResponse }) {
       </button>)}
     </div>
     {readOnly && <div className="alert alert-info">Super Admin tiene acceso total permanente y no acepta restricciones.</div>}
+    <CreationPreview directory={matrix} permissions={permissions} sectionIds={sectionIds} />
+    <AccessHints permissions={permissions} catalog={matrix.catalog} />
     <label>Buscar sección o permiso<input type="search" className="form-input" value={search} onChange={event => setSearch(event.target.value)} placeholder="Marcas, stock, reenvío…" /></label>
     {!groups.length && <p className="text-muted">Sin permisos disponibles para esta búsqueda y rol.</p>}
     {groups.map(([group, items]) => {
@@ -215,7 +219,8 @@ function SectionSelector({ sections, selected, disabled, onChange, title }: {
   </section>;
 }
 
-function LayeredPolicyEditor({ catalog, roles, sections, inheritedPermissions, inheritedSectionIds, initialOverrides, initialCustomSections, initialSectionIds, immutable, onSave }: {
+function LayeredPolicyEditor({ directory, catalog, roles, sections, inheritedPermissions, inheritedSectionIds, initialOverrides, initialCustomSections, initialSectionIds, immutable, onSave }: {
+  directory: TaskDirectory;
   roles: AccountRole[];
   catalog: CatalogItem[];
   sections: SectionItem[];
@@ -250,7 +255,7 @@ function LayeredPolicyEditor({ catalog, roles, sections, inheritedPermissions, i
   const save = useMutation({
     mutationFn: onSave,
     onSuccess: () => setMessage('Perfil guardado y aplicado.'),
-    onError: () => setMessage('No se pudo guardar el perfil.'),
+    onError: error => setMessage(accessError(error, 'No se pudo guardar el perfil.')),
   });
   const reset = () => {
     setOverrides({});
@@ -266,6 +271,8 @@ function LayeredPolicyEditor({ catalog, roles, sections, inheritedPermissions, i
       <SummaryPill tone="deny">{Object.values(overrides).filter(value => value === 'deny').length} denegados explícitamente</SummaryPill>
       <SummaryPill>{effectivePermissions.length} efectivos</SummaryPill>
     </div>
+    <CreationPreview directory={directory} permissions={effectivePermissions} sectionIds={customSections ? sectionIds : inheritedSectionIds} />
+    <AccessHints permissions={effectivePermissions} catalog={catalog} />
     <label>Buscar sección o permiso<input type="search" className="form-input" value={search} onChange={event => setSearch(event.target.value)} placeholder="Marcas, stock, reenvío…" /></label>
     {!groups.length && <p className="text-muted">Sin permisos disponibles para esta búsqueda y rol.</p>}
     {groups.map(([group, items]) => {
@@ -351,7 +358,9 @@ function RoleSectionPanel({ matrix }: { matrix: MatrixResponse }) {
       <div><label className="form-label">Sección del usuario</label><select className="form-select" value={sectionId} onChange={event => setSectionChoice(event.target.value)}>{matrix.sections.map(section => <option key={section.id} value={section.id}>{section.name}</option>)}</select></div>
     </section>
     {profile.isLoading && <p className="text-muted">Cargando perfil…</p>}
+    {profile.isError && <div className="error-banner">{accessError(profile.error, 'No se pudo consultar el perfil de la sección.')}</div>}
     {profile.data && <LayeredPolicyEditor
+      directory={matrix}
       key={`${role}:${sectionId}:${profile.data.updatedAt ?? 'new'}`}
       roles={[role]}
       catalog={matrix.catalog}
@@ -363,7 +372,7 @@ function RoleSectionPanel({ matrix }: { matrix: MatrixResponse }) {
       initialSectionIds={profile.data.sectionIds}
       onSave={payload => accessControlApi.updateRoleSectionProfile(role, sectionId, payload).then(response => {
         qc.setQueryData(['access-role-section', role, sectionId], response.data);
-        void qc.invalidateQueries({ queryKey: ['access-control-matrix'] });
+        void refreshAccessPanels(qc);
         return response.data;
       })}
     />}
@@ -403,10 +412,12 @@ function UserPanel({ matrix }: { matrix: MatrixResponse }) {
       </tbody></table></div>
     </section>
     {profile.isLoading && <p className="text-muted">Cargando acceso individual…</p>}
+    {profile.isError && <div className="error-banner">{accessError(profile.error, 'No se pudo consultar el perfil individual.')}</div>}
     {profile.data && <>
       <section className="card" style={{ padding: 18 }}><strong>{profile.data.account.name}</strong><p className="text-muted text-sm">{profile.data.account.email} · {profile.data.account.section?.name ?? 'Sin sección'} · {profile.data.account.roles.map(role => ROLE_LABELS[role]).join(', ')}</p></section>
       {profile.data.immutable && <div className="alert alert-info">Super Admin conserva acceso total y no admite excepciones individuales.</div>}
       <LayeredPolicyEditor
+        directory={matrix}
         key={`${selectedId}:${profile.data.updatedAt ?? 'new'}`}
         roles={profile.data.account.roles}
         catalog={matrix.catalog}
@@ -419,7 +430,7 @@ function UserPanel({ matrix }: { matrix: MatrixResponse }) {
         immutable={profile.data.immutable}
         onSave={payload => accessControlApi.updateAccountProfile(selectedId, payload).then(response => {
           qc.setQueryData(['access-account-profile', selectedId], response.data);
-          void qc.invalidateQueries({ queryKey: ['access-accounts'] });
+          void refreshAccessPanels(qc);
           return response.data;
         })}
       />
@@ -465,7 +476,7 @@ export default function RoleAccessPage() {
       </div>
       {matrix.isLoading && <p className="text-muted">Cargando control de accesos…</p>}
       {matrix.isError && <div className="error-banner">No se pudo cargar la matriz.</div>}
-      {mode === 'areas' && <AreaAccessPanel />}
+      {matrix.data && mode === 'areas' && <AreaAccessPanel directory={matrix.data} />}
       {matrix.data && mode === 'role' && <BaseRolePanel matrix={matrix.data} />}
       {matrix.data && mode === 'role_section' && <RoleSectionPanel matrix={matrix.data} />}
       {matrix.data && mode === 'user' && <UserPanel matrix={matrix.data} />}

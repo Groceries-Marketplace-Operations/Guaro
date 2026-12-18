@@ -7,6 +7,7 @@ import type {
   StoreEmergencyTarget,
   StoreEmergencyTimelineResponse,
   AutoOpenPoolStoresResponse,
+  AutoOpenShopResult,
   AutoOpenStoreInclusion,
 } from '../types';
 
@@ -45,7 +46,7 @@ export const taskTypesApi = {
   list: (params?: object) => client.get('/task-types', { params }),
   get: (id: string) => client.get(`/task-types/${id}`),
   catalog: (params?: object) => client.get('/task-types/catalog', { params }),
-  catalogItem: (id: string) => client.get(`/task-types/catalog/${id}`),
+  catalogItem: (id: string, params?: object) => client.get(`/task-types/catalog/${id}`, { params }),
   managementOptions: () => client.get('/task-types/management-options'),
   create: (data: object) => client.post('/task-types', data),
   update: (id: string, data: object) => client.patch(`/task-types/${id}`, data),
@@ -343,7 +344,7 @@ export const sftpApplicationsApi = {
 };
 
 export const fileIntegrationsApi = {
-  sftpOptions: () => client.get('/integrations/file-integrations/sftp-options'),
+  sftpOptions: (kind?: 'complex_promotion_reader') => client.get('/integrations/file-integrations/sftp-options', { params: { kind } }),
   dictionary: () => client.get('/integrations/file-integrations/sftp-dictionary'),
   stockCapabilities: () => client.get('/integrations/file-integrations/stock-capabilities'),
   stockShops: () => client.get('/integrations/file-integrations/stock-shops'),
@@ -663,6 +664,11 @@ export const integrationsApi = {
       inclusion?: AutoOpenStoreInclusion;
     },
   ) => client.get<AutoOpenPoolStoresResponse>(`/integrations/auto-open/pools/${id}/stores`, { params }),
+  openResults: (poolId: string, executionId: string, params: {
+    page: number; brandRunId?: string; outcome?: string; search?: string;
+  }) => client.get<{ data: AutoOpenShopResult[]; total: number; page: number; limit: number }>(
+    `/integrations/auto-open/pools/${poolId}/executions/${executionId}/results`, { params },
+  ),
   listExecutions: (poolId: string, page = 1) =>
     client.get(`/integrations/auto-open/pools/${poolId}/executions`, { params: { page } }),
   sendNotification: (data: { title?: string; message: string; webhookIds: string[]; color?: string }) =>

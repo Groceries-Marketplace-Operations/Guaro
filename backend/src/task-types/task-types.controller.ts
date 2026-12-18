@@ -6,6 +6,7 @@ import {
   Delete,
   Get,
   Param,
+  ParseBoolPipe,
   ParseIntPipe,
   Patch,
   Post,
@@ -33,6 +34,7 @@ import { UpdateFormFieldDto } from './dto/update-form-field.dto';
 import { UpdateStepDto } from './dto/update-step.dto';
 import { UpdateTaskTypeDto } from './dto/update-task-type.dto';
 import { TaskTypesService } from './task-types.service';
+import { BUSINESS_HOURS_PERMISSION } from '../tasks/task-type-access';
 
 @Controller('task-types')
 @Permissions('task_types.manage')
@@ -43,20 +45,22 @@ export class TaskTypesController {
   // Operational task screens need definitions to render forms and filters,
   // without inheriting access to the Task Types administration endpoints.
   @Get('catalog')
-  @Permissions('tasks.view', 'tasks.create', 'bpo.team')
+  @Permissions('tasks.view', 'tasks.create', 'bpo.team', BUSINESS_HOURS_PERMISSION)
   findCatalog(
     @CurrentUser() u: JwtUser,
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
     @Query('limit', new DefaultValuePipe(50), ParseIntPipe) limit: number,
     @Query('q') q?: string,
+    @Query('forCreation', new DefaultValuePipe(false), ParseBoolPipe) forCreation?: boolean,
   ) {
-    return this.taskTypesService.findCatalog(u, { page, limit, q });
+    return this.taskTypesService.findCatalog(u, { page, limit, q, forCreation });
   }
 
   @Get('catalog/:id')
-  @Permissions('tasks.view', 'tasks.create', 'bpo.team')
-  findCatalogItem(@Param('id') id: string, @CurrentUser() u: JwtUser) {
-    return this.taskTypesService.findCatalogItem(id, u);
+  @Permissions('tasks.view', 'tasks.create', 'bpo.team', BUSINESS_HOURS_PERMISSION)
+  findCatalogItem(@Param('id') id: string, @CurrentUser() u: JwtUser,
+    @Query('forCreation', new DefaultValuePipe(false), ParseBoolPipe) forCreation?: boolean) {
+    return this.taskTypesService.findCatalogItem(id, u, forCreation);
   }
 
   @Get('management-options')

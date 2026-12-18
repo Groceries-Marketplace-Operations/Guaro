@@ -36,7 +36,7 @@ import FileIntegrationsPage from './pages/integrations/FileIntegrationsPage';
 import PromotionApiPage from './pages/integrations/PromotionApiPage';
 import PermissionRoute from './auth/PermissionRoute';
 import { useAuth } from './auth/AuthContext';
-import { hasPermission, sftpProcessingReadPermissions } from './auth/permissions';
+import { fallbackHomePath, hasPermission, sftpProcessingReadPermissions, taskCreationPermissions } from './auth/permissions';
 import AccessDenied from './pages/AccessDenied';
 import RoleAccessPage from './pages/admin/RoleAccessPage';
 import StoreOnboardingPage from './pages/integrations/StoreOnboardingPage';
@@ -56,11 +56,8 @@ const protectedPage = (permission: string | string[], page: React.ReactNode) => 
 function HomeRoute() {
   const { account } = useAuth();
   if (hasPermission(account, 'dashboard.view')) return <Dashboard />;
-  const first = [
-    ['brands.view', '/brands'], ['tasks.view', '/tasks'], ['bpo.queue', '/bpo'],
-    ['applications.manage', '/applications'], ['integrations.custom', '/integrations/custom'],
-  ].find(([permission]) => hasPermission(account, permission));
-  return first ? <Navigate to={first[1]} replace /> : <AccessDenied />;
+  const first = fallbackHomePath(account);
+  return first ? <Navigate to={first} replace /> : <AccessDenied />;
 }
 
 function SuperAdminOnly({ children }: { children: React.ReactNode }) {
@@ -94,7 +91,7 @@ export default function App() {
               <Route path="brands/:id" element={protectedPage('brands.view', <BrandDetail />)} />
               <Route path="shops" element={protectedPage('brands.view', <ShopsList />)} />
               <Route path="tasks" element={protectedPage('tasks.view', <TasksList />)} />
-              <Route path="tasks/new" element={protectedPage('tasks.create', <NewTaskPage />)} />
+              <Route path="tasks/new" element={protectedPage(taskCreationPermissions, <NewTaskPage />)} />
               <Route path="tasks/:id" element={protectedPage('tasks.view', <TaskDetail />)} />
               <Route path="task-types" element={protectedPage('task_types.manage', <TaskTypesList />)} />
               <Route path="task-types/:id" element={protectedPage('task_types.manage', <TaskTypeDetail />)} />
@@ -126,7 +123,7 @@ export default function App() {
               <Route path="integrations/promotion-api" element={protectedPage('integrations.promotion_api', <PromotionApiPage />)} />
               <Route path="integrations/store-onboarding" element={<StoreOnboardingPage />} />
               <Route path="integrations/store-onboarding/:id" element={<StoreOnboardingPage />} />
-              <Route path="sftp-applications" element={protectedPage('sftp_applications.manage', <SftpApplicationsPage />)} />
+              <Route path="sftp-applications" element={<AdminOnly>{protectedPage('sftp_applications.manage', <SftpApplicationsPage />)}</AdminOnly>} />
               <Route path="admin" element={protectedPage('system.manage', <AdminPanel />)} />
               <Route path="access-denied" element={<AccessDenied />} />
               <Route path="*" element={<NotFound />} />

@@ -19,12 +19,14 @@ export class HandlersController {
   }
 
   @Post()
+  @Permissions()
   @Roles(AccountRole.super_admin)
   create(@Body('name') name: string) {
     return this.handlersService.create(name);
   }
 
   @Delete(':id')
+  @Permissions()
   @Roles(AccountRole.super_admin)
   remove(@Param('id') id: string) {
     return this.handlersService.remove(id);

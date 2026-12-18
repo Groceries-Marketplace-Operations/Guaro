@@ -5,7 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { AccountRole, ExecutionType } from '@prisma/client';
+import { AccountRole, ExecutionType, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AddStepWebhookDto } from './dto/add-step-webhook.dto';
 import { CreateFormFieldDto } from './dto/create-form-field.dto';
@@ -18,6 +18,8 @@ import { SectionAccessService } from '../sections/section-access.service';
 import { JwtUser } from '../auth/types/jwt-user.interface';
 import { PermissionAccessService } from '../access-control/permission-access.service';
 import { assertWorkSchedule } from '../tasks/business-time';
+import { BUSINESS_HOURS_HANDLER } from '../tasks/business-hours';
+import { assertTaskInScope, taskTypeScope } from '../tasks/task-type-access';
 
 const TASK_TYPE_INCLUDE = {
   stepDefinitions: {
@@ -68,52 +70,37 @@ export class TaskTypesService {
       ? this.managementSectionIds(user)
       : await this.sectionAccess.accessibleSectionIds(user);
 
-    const where = {
-      deletedAt: null,
-      ...(allowedSectionIds !== null && { sectionId: { in: allowedSectionIds } }),
-      ...(q && { name: { contains: q, mode: 'insensitive' as const } }),
-    };
-
-    const skip = (page - 1) * limit;
-    const [data, total] = await Promise.all([
-      this.prisma.taskType.findMany({
-        where,
-        select: {
-          id: true,
-          name: true,
-          descripcion: true,
-          active: true,
-          schedulable: true,
-          defaultPriority: true,
-          deliveryMinutes: true,
-          workDays: true,
-          workStartMinute: true,
-          workEndMinute: true,
-          workTimeZone: true,
-          order: true,
-          sectionId: true,
-          section: { select: { id: true, name: true, order: true } },
-          _count: { select: { stepDefinitions: true, formFields: true, tasks: true } },
-        },
-        orderBy: [{ section: { order: 'asc' } }, { order: 'asc' }, { name: 'asc' }],
-        skip,
-        take: limit,
-      }),
-      this.prisma.taskType.count({ where }),
-    ]);
-    const mapped = data.map(({ descripcion, ...rest }) => ({ ...rest, description: descripcion }));
-    return { data: mapped, total, page, limit };
+    return this.list({ page, limit, q }, allowedSectionIds === null ? {} : { sectionId: { in: allowedSectionIds } });
   }
 
   async findCatalog(
     user: JwtUser,
-    options: { page?: number; limit?: number; q?: string } = {},
+    options: { page?: number; limit?: number; q?: string; forCreation?: boolean } = {},
   ) {
-    if (!(await this.permissionAccess.can(user, ['tasks.create_all_sections']))) {
-      return this.findAll(user, options, false);
+    const scope = await taskTypeScope(user, this.permissionAccess, this.sectionAccess, !!options.forCreation);
+    // Resolve the exact one-step types before paginating, so totals match the
+    // visible catalog even if a multi-step workflow also uses this handler.
+    const candidates = await this.prisma.taskType.findMany({
+      where: {
+        active: true, deletedAt: null,
+        stepDefinitions: { some: { executionType: ExecutionType.automatic, handler: { name: BUSINESS_HOURS_HANDLER } } },
+      },
+      select: { id: true, _count: { select: { stepDefinitions: true } } },
+    });
+    const pilotIds = candidates.filter(item => item._count.stepDefinitions === 1).map(item => item.id);
+    const where: Prisma.TaskTypeWhereInput = options.forCreation ? { active: true } : {};
+    if (scope.sectionIds !== null) {
+      where.OR = [{ sectionId: { in: scope.sectionIds } }];
+      if (scope.businessHours) where.OR.push({ id: { in: pilotIds }, active: true });
     }
+    const catalog = await this.list(options, where);
+    return { ...catalog, data: catalog.data.map(type => ({ ...type, businessHours: pilotIds.includes(type.id) })) };
+  }
+
+  private async list(options: { page?: number; limit?: number; q?: string }, scope: Prisma.TaskTypeWhereInput) {
     const { page = 1, limit = 50, q } = options;
     const where = {
+      ...scope,
       deletedAt: null,
       ...(q && { name: { contains: q, mode: 'insensitive' as const } }),
     };
@@ -193,11 +180,15 @@ export class TaskTypesService {
     return { sections, handlers, webhooks, bpos };
   }
 
-  async findCatalogItem(id: string, user: JwtUser) {
+  async findCatalogItem(id: string, user: JwtUser, forCreation = false) {
     const taskType = await this.findOne(id);
-    if (await this.permissionAccess.can(user, ['tasks.create_all_sections'])) return taskType;
-    if (!(await this.sectionAccess.canAccess(user, taskType.sectionId))) {
-      throw new ForbiddenException('You do not have access to this task type');
+    if (forCreation && !taskType.active) throw new NotFoundException('Task type is not available');
+    const scope = await taskTypeScope(user, this.permissionAccess, this.sectionAccess, forCreation);
+    if (assertTaskInScope(scope, taskType) === 'business-hours') {
+      // The pilot has its own template and needs no assignment or webhook metadata.
+      return { ...taskType, templates: [], stepDefinitions: taskType.stepDefinitions.map(step => ({
+        ...step, candidates: [], stepWebhooks: [],
+      })) };
     }
     return taskType;
   }

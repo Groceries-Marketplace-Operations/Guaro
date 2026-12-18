@@ -277,11 +277,11 @@ export default function Config() {
           {canSeeUsers && <div className={`tab ${tab === 'users' ? 'active' : ''}`} onClick={() => setTab('users')}>{t('pages.config.tabUsers')}</div>}
         </div>
 
-        {tab === 'handlers' && (
+        {tab === 'handlers' && canSeeHandlers && (
           <>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
+            {isSuperAdmin && <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
               <button className="btn btn-primary" onClick={() => setOpenHandler(true)}><PlusIcon /> {t('pages.config.newHandler')}</button>
-            </div>
+            </div>}
             <div className="table-wrap">
               <table>
                 <thead><tr><th>{t('pages.config.colName')}</th><th>{t('pages.config.colId')}</th><th>{t('pages.config.colCreated')}</th></tr></thead>
@@ -541,7 +541,7 @@ export default function Config() {
         })()}
       </main>
 
-      {openHandler && (
+      {isSuperAdmin && openHandler && (
         <Modal title={t('pages.config.modalNewHandler')} onClose={() => setOpenHandler(false)}
           footer={<>
             <button className="btn btn-ghost" onClick={() => setOpenHandler(false)}>{t('common.cancel')}</button>

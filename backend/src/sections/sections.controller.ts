@@ -15,7 +15,7 @@ export class SectionsController {
   constructor(private sectionsService: SectionsService) {}
 
   @Get()
-  @Permissions('sections.view', 'config.users', 'config.invitations')
+  @Permissions('sections.view', 'sections.manage', 'config.users', 'config.invitations')
   @Roles(AccountRole.admin, AccountRole.super_admin, AccountRole.director)
   findAll(@CurrentUser() u: JwtUser) {
     return this.sectionsService.findAll(u);
@@ -28,12 +28,14 @@ export class SectionsController {
   }
 
   @Get('role-access')
+  @Permissions()
   @Roles(AccountRole.super_admin)
   roleAccess() {
     return this.sectionsService.getRoleAccess();
   }
 
   @Put('role-access/:role')
+  @Permissions()
   @Roles(AccountRole.super_admin)
   updateRoleAccess(@Param('role') role: AccountRole, @Body('sectionIds') sectionIds: string[]) {
     return this.sectionsService.updateRoleAccess(role, sectionIds);

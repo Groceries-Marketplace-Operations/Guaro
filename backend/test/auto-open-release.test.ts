@@ -1,3 +1,4 @@
+import { encrypt } from '../src/common/crypto.util';
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { AutoOpenStatus } from '@prisma/client';
@@ -7,6 +8,7 @@ import {
   buildEmergencyProtection,
   LIVE_AUTO_OPEN_EMERGENCY_STATUSES,
 } from '../src/integrations/auto-open.processor';
+import { AutoOpenVerificationProcessor } from '../src/integrations/auto-open-verification.processor';
 import { AutoOpenPoolsService } from '../src/integrations/auto-open-pools.service';
 import { AutoOpenSelectionService } from '../src/integrations/auto-open-selection.service';
 import { hourInTimezone } from '../src/integrations/auto-open.scheduler';
@@ -38,6 +40,7 @@ function fixture(
   crProtected = false,
   guardCr = false,
 ) {
+  const encryptionKey = 'ab'.repeat(32);
   const queued: Array<{ name: string; data: { executionId: string; brandRunId: string } }> = [];
   const notifications: Array<{ webhookId: string; payload: any }> = [];
   const execution: Record<string, any> = {
@@ -48,9 +51,22 @@ function fixture(
     progressPercent: 0,
     pool: { id: 'pool-1', name: 'KA test', country: 'MX', webhookId },
   };
+  const results: Array<{ brandRunId: string; shopId: string; outcome: string; reason: string; code?: string }> = [];
   const brandRuns: FakeBrandRun[] = [];
   const matchesStatus = (where: any, actual: AutoOpenStatus) => !where?.status || where.status === actual;
   const prisma = {
+    shop: { findMany: async () => [] },
+    autoOpenShopResult: {
+      findMany: async ({ where }: any) => results.filter(r => r.brandRunId === where.brandRunId
+        && (!where.outcome || r.outcome === where.outcome)),
+      update: async ({ where, data }: any) => {
+        const row = results.find(r => r.brandRunId === where.brandRunId_shopId.brandRunId
+          && r.shopId === where.brandRunId_shopId.shopId && r.outcome === where.outcome);
+        assert.ok(row);
+        return Object.assign(row, data);
+      },
+      createMany: async ({ data }: { data: typeof results }) => { results.push(...data); },
+    },
     autoOpenExecution: {
       updateMany: async ({ where, data }: any) => {
         if (where.id !== execution.id || !matchesStatus(where, execution.status)) return { count: 0 };
@@ -109,7 +125,7 @@ function fixture(
     brand: {
       findFirst: async () => ({
         id: 'brand-1', brandName: 'Test Brand',
-        application: { appId: 'app-1', appSecret: 'secret', deletedAt: null },
+        application: { appId: 'app-1', appSecret: encrypt('secret', encryptionKey), deletedAt: null },
         shops: [{ id: 'shop-uuid-1', shopId: '5700000000000000001', appShopId: 'shop-external-1' }],
       }),
     },
@@ -119,15 +135,21 @@ function fixture(
     },
     $transaction: async (operations: Array<Promise<unknown>>) => Promise.all(operations),
   };
-  const config = { get: (key: string) => key === 'AUTO_OPEN_REMOTE_WRITE_ENABLED' && serverWritesEnabled ? 'true' : '' };
+  const config = { get: (key: string) => key === 'APP_SECRET_ENCRYPTION_KEY'
+    ? encryptionKey : key === 'AUTO_OPEN_REMOTE_WRITE_ENABLED' && serverWritesEnabled ? 'true' : '' };
   const webhooks = {
     sendToWebhook: async (targetWebhookId: string, payload: any) => {
       notifications.push({ webhookId: targetWebhookId, payload });
     },
   };
   const queue = { addBulk: async (jobs: typeof queued) => { queued.push(...jobs); } };
-  return {
-    processor: new AutoOpenProcessor(
+  const checks: Array<{ name: string; data: { executionId: string }; opts: { jobId: string } }> = [];
+  const verificationQueue = {
+    add: async (name: string, data: { executionId: string }, opts: { jobId: string }) => {
+      if (!checks.some(j => j.opts.jobId === opts.jobId)) checks.push({ name, data, opts });
+    },
+  };
+  const processor = new AutoOpenProcessor(
       prisma as never,
       config as never,
       webhooks as never,
@@ -143,8 +165,11 @@ function fixture(
           return execute();
         },
       } as never,
-    ),
-    execution, brandRuns, queued, notifications,
+      verificationQueue as never,
+    );
+  return {
+    processor, config, checks, verifier: new AutoOpenVerificationProcessor(prisma as never, config as never, processor),
+    execution, brandRuns, queued, notifications, results,
   };
 }
 
@@ -158,6 +183,11 @@ function successfulDidiFetch(calls: Array<{ url: string; method: string }>) {
     if (url.includes('/authtoken/get')) {
       return new Response(JSON.stringify({ errno: 0, data: { auth_token: 'token' } }), { status: 200 });
     }
+    if (url.includes('/shop/detail')) {
+      return Response.json({ errno: 0, data: {
+        shop_id: '5700000000000000001', app_shop_id: 'shop-external-1', biz_status: 1,
+      } });
+    }
     if (url.includes('/shop/setStatus')) {
       return new Response(JSON.stringify({ errno: 0 }), { status: 200 });
     }
@@ -169,6 +199,8 @@ async function prepareAndRunBrand(value: ReturnType<typeof fixture>) {
   await value.processor.process({ name: 'prepare-pool', data: { executionId: 'execution-1' } } as never);
   assert.equal(value.queued.length, 1);
   await value.processor.process({ name: 'run-brand', data: value.queued[0].data } as never);
+  assert.equal(value.checks.length, value.results.some(r => r.outcome === 'pending') ? 1 : 0);
+  for (const job of value.checks) await value.verifier.process(job as never);
 }
 
 test('dry-run segments work by brand, checkpoints progress, and never calls DiDi', async t => {
@@ -179,6 +211,7 @@ test('dry-run segments work by brand, checkpoints progress, and never calls DiDi
   const value = fixture(true, false);
   await prepareAndRunBrand(value);
   assert.equal(calls.length, 0);
+  assert.equal(value.results[0].outcome, 'simulation');
   assert.equal(value.execution.status, AutoOpenStatus.done);
   assert.equal(value.execution.progressPercent, 100);
   assert.equal(value.execution.shopsWouldOpen, 1);
@@ -194,6 +227,8 @@ test('live execution opens once only with both remote-write gates enabled', asyn
   const value = fixture(false, true);
   await prepareAndRunBrand(value);
   assert.equal(calls.filter(call => call.url.includes('/shop/setStatus')).length, 1);
+  assert.equal(calls.filter(c => c.url.includes('/shop/detail') && c.method === 'GET').length, 1);
+  assert.equal(value.results[0].outcome, 'opened');
   assert.equal(value.execution.shopsOpened, 1);
   assert.equal(value.execution.status, AutoOpenStatus.done);
 });
@@ -288,6 +323,7 @@ test('live execution skips a shop when an emergency appears immediately before o
   await prepareAndRunBrand(value);
   assert.equal(calls.filter(call => call.url.includes('/shop/setStatus')).length, 0);
   assert.equal(value.execution.shopsSkippedEmergency, 1);
+  assert.equal(value.results[0].outcome, 'emergency');
   assert.equal(value.execution.shopsOpened, 0);
 });
 
@@ -388,4 +424,119 @@ test('final permit skips a CR closure committed after the initial Auto Open chec
   assert.equal(value.execution.shopsFailed, 0);
   assert.equal(value.execution.shopsWouldOpen, 0);
   assert.equal(calls.filter(call => call.url.includes('/shop/setStatus')).length, 0);
+});
+
+for (const [reason, outcome, failed, unknown] of [
+  ['biz_closed', 'closed', 1, 0],
+  ['detail', 'unverified', 0, 1],
+  ['unknown_status', 'unverified', 0, 1],
+  ['identity', 'unverified', 0, 1],
+  ['no_ack', 'unverified', 0, 1],
+  ['auth', 'failed', 1, 0],
+  ['request', 'failed', 1, 0],
+] as const) {
+  test('records safe evidence for ' + reason + ' without repeating the write', async t => {
+    const original = global.fetch;
+    t.after(() => { global.fetch = original; });
+    const fetchOk = successfulDidiFetch([]);
+    let writes = 0;
+    let reads = 0;
+    global.fetch = (async (input, init) => {
+      const url = String(input);
+      if (reason === 'auth') return Response.json({ errno: 10101, errmsg: 'sensitive-data' });
+      if (url.includes('/shop/setStatus')) {
+        writes++;
+        if (reason === 'no_ack') throw Error('sensitive-data');
+        if (reason === 'request') return Response.json({ errno: 42, errmsg: 'sensitive-data' });
+      }
+      if (url.includes('/shop/detail')) {
+        reads++;
+        if (reason === 'detail') return Response.json({ errno: 10005 });
+        return Response.json({ errno: 0, data: {
+          shopId: '5700000000000000001', appShopId: reason === 'identity' ? 'wrong' : 'shop-external-1',
+          bizStatus: reason === 'unknown_status' ? false : 2,
+        } });
+      }
+      return fetchOk(input, init);
+    }) as typeof fetch;
+    const value = fixture(false, true);
+    await prepareAndRunBrand(value);
+    assert.equal(value.execution.status, AutoOpenStatus.partial_success);
+    assert.equal(value.execution.shopsOpened, 0);
+    assert.equal(value.execution.shopsFailed, failed);
+    assert.equal(value.execution.shopsUnverified, unknown);
+    assert.equal(value.results.length, 1);
+    assert.equal(value.results[0].outcome, outcome);
+    assert.equal(value.results[0].reason, reason);
+    assert.equal(writes, reason === 'auth' ? 0 : 1);
+    assert.equal(reads, ['auth', 'request', 'no_ack'].includes(reason) ? 0 : 1);
+    assert.doesNotMatch(JSON.stringify([value.results, value.execution]), /sensitive-data|auth_token/);
+    if (reason === 'detail') assert.equal(value.results[0].code, '10005');
+  });
+}
+
+test('all brands finish before detail, verification resumes without writes and notifies once', async t => {
+  const original = global.fetch;
+  t.after(() => { global.fetch = original; });
+  const calls: Array<{ url: string; method: string }> = [];
+  global.fetch = successfulDidiFetch(calls) as typeof fetch;
+  const value = fixture(false, true, false, 'webhook');
+  const executionId = value.execution.id;
+  await value.processor.process({ name: 'prepare-pool', data: { executionId } } as never);
+  value.execution.totalBrands = 2;
+  value.brandRuns.push({ ...value.brandRuns[0], id: 'run-2', brandId: 'brand-2' });
+  await value.processor.process(value.queued[0] as never);
+  await value.verifier.process({ data: { executionId } } as never);
+  assert.equal(value.checks.length, 0);
+  assert.equal(value.results[0].outcome, 'pending');
+  assert.equal(value.execution.shopsPendingVerification, 1);
+  await value.processor.process({ name: 'run-brand', data: { executionId, brandRunId: 'run-2' } } as never);
+  assert.equal(calls.filter(c => c.url.includes('/shop/setStatus')).length, 2);
+  assert.equal(calls.filter(c => c.url.includes('/shop/detail')).length, 0);
+  assert.equal(value.execution.status, 'running');
+  assert.equal(value.execution.shopsPendingVerification, 2);
+  assert.equal(value.execution.shopsOpened, 0);
+  assert.equal(value.notifications.length, 0);
+  assert.deepEqual(value.checks.map(j => j.data), [{ executionId }]);
+  value.checks.length = 0; // Redis lost the job. Periodic recovery must restore it.
+  await value.processor.reconcileExecution(executionId);
+  await value.processor.reconcileExecution(executionId);
+  assert.equal(value.checks.length, 1);
+  await value.verifier.process(value.checks[0] as never);
+  await value.verifier.process(value.checks[0] as never);
+  assert.equal(calls.filter(c => c.url.includes('/shop/setStatus')).length, 2);
+  assert.equal(calls.filter(c => c.url.includes('/shop/detail')).length, 2);
+  assert.equal(value.execution.shopsPendingVerification, 0);
+  assert.equal(value.execution.shopsOpened, 2);
+  assert.equal(value.execution.status, 'done');
+  assert.equal(value.notifications.length, 1);
+});
+
+test('verification auth failure preserves the accepted write as unverified', async t => {
+  const original = global.fetch;
+  t.after(() => { global.fetch = original; });
+  global.fetch = successfulDidiFetch([]) as typeof fetch;
+  const value = fixture(false, true);
+  await value.processor.process({ name: 'prepare-pool', data: { executionId: value.execution.id } } as never);
+  await value.processor.process(value.queued[0] as never);
+  global.fetch = async () => Response.json({ errno: 42, errmsg: 'sensitive-data' });
+  await value.verifier.process(value.checks[0] as never);
+  assert.equal(value.results[0].reason, 'verify_auth');
+  assert.equal(value.execution.shopsUnverified, 1);
+  assert.equal(value.execution.shopsFailed, 0);
+  assert.equal(value.execution.status, 'partial_success');
+  assert.doesNotMatch(JSON.stringify(value.results), /sensitive-data/);
+});
+
+test('Auto Open does not contact the provider without a decryption key', async t => {
+  const original = global.fetch;
+  t.after(() => { global.fetch = original; });
+  const calls: Array<{ url: string; method: string }> = [];
+  global.fetch = successfulDidiFetch(calls) as typeof fetch;
+  const value = fixture(false, true);
+  value.config.get = key => key === 'AUTO_OPEN_REMOTE_WRITE_ENABLED' ? 'true' : '';
+  await prepareAndRunBrand(value);
+  assert.equal(calls.length, 0);
+  assert.equal(value.results[0].reason, 'auth');
+  assert.equal(value.execution.shopsFailed, 1);
 });

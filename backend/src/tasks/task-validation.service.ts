@@ -10,6 +10,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { isClosed, normalizeDate, parseScheduleString } from '../queue/handlers/didi-food.util';
 import { SectionAccessService } from '../sections/section-access.service';
 import { PermissionAccessService } from '../access-control/permission-access.service';
+import { assertTaskInScope, taskTypeScope } from './task-type-access';
 
 type CheckStatus = 'passed' | 'warning' | 'failed';
 
@@ -390,10 +391,8 @@ export class TaskValidationService {
       throw new NotFoundException('Task type is not available');
     }
 
-    const canCreateAcrossSections = await this.permissionAccess.can(user, ['tasks.create_all_sections']);
-    if (!canCreateAcrossSections && !(await this.sectionAccess.canAccess(user, taskType.sectionId))) {
-      throw new ForbiddenException('You do not have access to this task type');
-    }
+    const scope = await taskTypeScope(user, this.permissionAccess, this.sectionAccess, true);
+    assertTaskInScope(scope, taskType);
 
     return taskType;
   }

@@ -9,6 +9,32 @@ import type { JwtUser } from '../src/auth/types/jwt-user.interface';
 
 const user = (role: AccountRole) => ({ id: 'user-id', roles: [role], sectionId: null }) as JwtUser;
 
+test('promotion editors get only promotion account labels without SFTP administration rights', async () => {
+  const kind = FileIntegrationKind.complex_promotion_reader;
+  const grants = new Set(['integrations.promotions_sftp']);
+  const db = {
+    sftpApplication: { findMany: async (args: unknown) => {
+      assert.deepEqual(args, {
+        where: { deletedAt: null, purpose: 'promotions' },
+        select: { id: true, name: true, active: true },
+        orderBy: { name: 'asc' },
+      });
+      return [{ id: 'promo', name: 'Promotions', active: true }];
+    } },
+  };
+  const controller = new FileIntegrationsController(
+    {} as never, db as never,
+    { can: async (_user: JwtUser, required: string[]) => required.some(key => grants.has(key)) } as never,
+    {} as never, {} as never,
+  );
+  const editor = user(AccountRole.bpo);
+  await assert.rejects(controller.sftpOptions(editor, kind), ForbiddenException);
+  grants.add('integrations.promotions_sftp.configure');
+  assert.deepEqual(await controller.sftpOptions(editor, kind), [{ id: 'promo', name: 'Promotions', active: true }]);
+  await assert.rejects(controller.sftpOptions(editor), ForbiddenException);
+  await assert.rejects(controller.sftpOptions(editor, 'other'), /Invalid SFTP options kind/);
+});
+
 test('SFTP processing remains administrator-only even if another role has a permission override', async () => {
   const permissions: string[][] = [];
   const controller = new FileIntegrationsController(

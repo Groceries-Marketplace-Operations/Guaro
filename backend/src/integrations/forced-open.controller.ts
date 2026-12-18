@@ -4,6 +4,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
+import { RequireWriteAccess } from '../auth/guards/write-access.guard';
 import { Permissions } from '../access-control/permissions.decorator';
 import { JwtUser } from '../auth/types/jwt-user.interface';
 import { CreateForcedOpenDto } from './dto/create-forced-open.dto';
@@ -30,6 +31,7 @@ export class ForcedOpenController {
   }
 
   @Post()
+  @RequireWriteAccess('integrations.forced_open.execute')
   create(@Body() dto: CreateForcedOpenDto, @CurrentUser() user: JwtUser) {
     return this.service.create(dto, user.id);
   }
