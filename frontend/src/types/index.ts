@@ -1014,6 +1014,14 @@ export interface BrandPromotion {
   shop?: { id: string; shopId: string; appShopId: string; name?: string; city?: string };
 }
 
+export type SftpPurpose = 'catalog' | 'promotions';
+
+export interface SftpBrand extends Pick<Brand, 'id' | 'brandId' | 'brandName' | 'country'> {
+  applicationId: string | null;
+  applicationName: string | null;
+  storeCount: number;
+}
+
 export interface SftpApplication {
   id: string;
   name: string;
@@ -1023,6 +1031,12 @@ export interface SftpApplication {
   rootPath?: string;
   brandId?: string;
   brand?: Pick<Brand, 'id' | 'brandId' | 'brandName' | 'country'>;
+  purpose: SftpPurpose;
+  brands: SftpBrand[];
+  storeCount: number;
+  ambiguousShopCount: number;
+  updatedByName: string | null;
+  linksUpdatedAt: string | null;
   active: boolean;
   createdAt: string;
   updatedAt: string;

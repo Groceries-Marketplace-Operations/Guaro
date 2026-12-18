@@ -49,7 +49,10 @@ export class SftpApiService {
     const [applications, sftpApplications] = await Promise.all([
       this.prisma.application.findMany({ where: { deletedAt: null, country: brand.country },
         select: { id: true, appName: true, appId: true, country: true }, orderBy: { appName: 'asc' } }),
-      this.prisma.sftpApplication.findMany({ where: { active: true, deletedAt: null, OR: [{ brandId }, { brandId: null }] },
+      this.prisma.sftpApplication.findMany({ where: { active: true, purpose: 'catalog', deletedAt: null, OR: [
+        { brandLinks: { some: { brandId } } },
+        { brandLinks: { none: {} }, OR: [{ brandId }, { brandId: null, linksUpdatedAt: null }] },
+      ] },
         select: { id: true, name: true, host: true, port: true, username: true, rootPath: true }, orderBy: { name: 'asc' } }),
     ]);
     return { applications, sftpApplications };

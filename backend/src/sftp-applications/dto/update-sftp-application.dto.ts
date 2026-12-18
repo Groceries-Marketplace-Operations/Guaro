@@ -1,7 +1,8 @@
 import { Type } from 'class-transformer';
-import { IsBoolean, IsInt, IsOptional, IsString, IsUUID, Max, Min, MinLength } from 'class-validator';
+import { IsBoolean, IsDateString, IsInt, IsOptional, IsString, Max, Min, MinLength } from 'class-validator';
+import { SftpBrandLinksDto } from './sftp-brand-links.dto';
 
-export class UpdateSftpApplicationDto {
+export class UpdateSftpApplicationDto extends SftpBrandLinksDto {
   @IsOptional()
   @IsString()
   @MinLength(2)
@@ -34,8 +35,8 @@ export class UpdateSftpApplicationDto {
   rootPath?: string;
 
   @IsOptional()
-  @IsUUID()
-  brandId?: string;
+  @IsDateString()
+  expectedUpdatedAt?: string;
 
   @IsOptional()
   @IsBoolean()

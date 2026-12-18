@@ -2,6 +2,7 @@ import client from './client';
 import type {
   Account,
   Paginated,
+  SftpBrand,
   StoreEmergency,
   StoreEmergencyTarget,
   StoreEmergencyTimelineResponse,
@@ -333,6 +334,8 @@ export const tasksApi = {
 
 export const sftpApplicationsApi = {
   list: (params?: object) => client.get('/sftp-applications', { params }),
+  brandOptions: (params: { page: number; limit: number; q?: string }) =>
+    client.get<Paginated<SftpBrand>>('/sftp-applications/brand-options', { params }),
   create: (data: object) => client.post('/sftp-applications', data),
   update: (id: string, data: object) => client.patch(`/sftp-applications/${id}`, data),
   delete: (id: string) => client.delete(`/sftp-applications/${id}`),

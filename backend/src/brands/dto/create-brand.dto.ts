@@ -35,7 +35,7 @@ export class CreateBrandDto {
   ownerId?: string;
 
   @IsOptional()
-  @IsString()
+  @IsUUID()
   applicationId?: string;
 
   @IsOptional()

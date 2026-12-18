@@ -416,6 +416,7 @@ model Account {
   createdApplicationShopInventories          ApplicationShopInventory[]           @relation("ApplicationShopInventoryCreator")
   requestedApplicationShopInventories        ApplicationShopInventory[]           @relation("ApplicationShopInventoryRequester")
   createdSftpApps                            SftpApplication[]                    @relation("SftpAppCreator")
+  editedSftpBrandLinks                       SftpApplication[]                    @relation("SftpAppLinksEditor")
   createdStoreEmergencies                    StoreEmergency[]                     @relation("StoreEmergencyCreator")
   storeEmergencyEvents                       StoreEmergencyEvent[]                @relation("StoreEmergencyEventActor")
   createdForcedOpenOperations                ForcedOpenOperation[]                @relation("ForcedOpenOperationCreator")
@@ -880,6 +881,10 @@ model SftpApplication {
   username     String
   password     String // encrypted at rest; never expose
   rootPath     String?       @map("root_path")
+  purpose     String    @default("catalog")
+  linksUpdatedById String? @map("links_updated_by") @db.Uuid
+  linksUpdatedAt DateTime? @map("links_updated_at") @db.Timestamptz
+  // Single-brand mirror for consumers that cannot represent a shared account.
   brandId      String?       @map("brand_id") @db.Uuid
   active       Boolean       @default(true)
   createdById  String?       @map("created_by") @db.Uuid
@@ -888,6 +893,8 @@ model SftpApplication {
   deletedAt    DateTime?     @map("deleted_at") @db.Timestamptz
 
   createdBy              Account?                @relation("SftpAppCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  linksUpdatedBy         Account?                @relation("SftpAppLinksEditor", fields: [linksUpdatedById], references: [id], onDelete: SetNull)
+  brandLinks             SftpApplicationBrand[]
   brand                  Brand?                  @relation(fields: [brandId], references: [id], onDelete: SetNull)
   fileIntegrationRules   FileIntegrationRule[]
   storePromotions        StorePromotion[]
@@ -897,6 +904,18 @@ model SftpApplication {
   @@index([active])
   @@index([brandId])
   @@map("sftp_application")
+}
+
+model SftpApplicationBrand {
+  sftpApplicationId String @map("sftp_application_id") @db.Uuid
+  brandId           String @map("brand_id") @db.Uuid
+
+  sftpApplication SftpApplication @relation(fields: [sftpApplicationId], references: [id], onDelete: Cascade)
+  brand           Brand           @relation(fields: [brandId], references: [id], onDelete: Cascade)
+
+  @@id([sftpApplicationId, brandId])
+  @@index([brandId])
+  @@map("sftp_application_brand")
 }
 
 model Brand {
@@ -945,6 +964,7 @@ model Brand {
   shopItems                   BrandShopItem[]
   menuCategories              BrandMenuCategory[]
   sftpApplications            SftpApplication[]
+  sftpApplicationLinks        SftpApplicationBrand[]
   promotionApiExecutions      PromotionApiExecution[]
   targetedMenuRules           TargetedMenuRule[]
   storeOnboardingProvisioning BrandProvisioning?

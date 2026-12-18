@@ -1,4 +1,4 @@
-import { Body, Controller, DefaultValuePipe, Delete, Get, Param, ParseBoolPipe, ParseIntPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, DefaultValuePipe, Delete, Get, Param, ParseBoolPipe, ParseEnumPipe, ParseIntPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { AccountRole, AssignmentMode, Country, KaType, MenuIntegration, PaymentMode, PickingMode } from '@prisma/client';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtUser } from '../auth/types/jwt-user.interface';
@@ -61,8 +61,20 @@ export class BrandsController {
     @Query('pickingMode') pickingMode?: PickingMode,
     @Query('paymentMode') paymentMode?: PaymentMode,
     @Query('myBrands', new DefaultValuePipe(false), ParseBoolPipe) myBrands?: boolean,
+    @Query('application') application?: 'missing' | 'linked',
   ) {
-    return this.brandsService.findAll(u.roles, u.id, { page, limit, q, country, kaType, menuIntegration, pickingMode, paymentMode, myBrands });
+    return this.brandsService.findAll(u.roles, u.id, { page, limit, q, country, kaType, menuIntegration, pickingMode, paymentMode, myBrands, application });
+  }
+
+  @Get('application-options')
+  @Permissions('brands.create')
+  createOptions(
+    @Query('country', new ParseEnumPipe(Country)) country: Country,
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit: number,
+    @Query('q') q?: string,
+  ) {
+    return this.brandsService.applicationOptions(country, page, limit, q);
   }
 
   @Get(':id')

@@ -6,7 +6,7 @@ import * as XLSX from 'xlsx';
 const ALIASES = {
   sourceShopId: ['shopid', 'shop_id', 'storeid', 'store_id'],
   activityId: ['activityid', 'activity_id'],
-  activityName: ['activityname', 'activity_name'],
+  activityName: ['activityname', 'activity_name', 'activitydesc'],
   startDate: ['startdate', 'start_date'],
   endDate: ['enddate', 'end_date'],
   activityType: ['activitytype', 'activitttype', 'activity_type'],
@@ -304,7 +304,7 @@ async function readExcel(filePath, { sheet, headerRow }, fileName) {
   return { records, sheet: selected };
 }
 
-function buildPromotions(records, { moneyUnit }, fileName) {
+function buildPromotions(records, { moneyUnit, rfpDates }, fileName) {
   const groups = new Map();
   const overlapIndex = new Map();
   const warnings = [];
@@ -323,7 +323,17 @@ function buildPromotions(records, { moneyUnit }, fileName) {
     if (action !== 1) throw errorAt(context, `activityaction ${action} no está soportado en esta versión; solo se admite 1. No se inferirá una cancelación.`);
     const name = text(required(row.activityName, 'activityname', context), 'activityname', context);
     const startDate = dateText(row.startDate, 'startdate', context);
-    const endDate = dateText(row.endDate, 'enddate', context);
+    // RFP occasionally exports "YYYY-MM-DD :HH:mm:ss". Remove just the
+    // redundant delimiter, then run the usual strict calendar validation.
+    let endValue = row.endDate;
+    if (rfpDates && typeof endValue === 'string' && /^\d{4}-\d{2}-\d{2} :\d{2}:\d{2}:\d{2}$/.test(endValue.trim())) {
+      endValue = endValue.trim().replace(' :', ' ');
+      warnings.push({
+        code: 'RFP_DATE_SEPARATOR', rows: [record.row], sourceShopId, activityId,
+        message: 'Se quitó un separador adicional antes de la hora final. Se conservó la vigencia.',
+      });
+    }
+    const endDate = dateText(endValue, 'enddate', context);
     if (startDate > endDate) throw errorAt(context, `la fecha inicial de la promoción ${activityId} es posterior a la final.`);
     const meta = { action, activity_type: activityType, activity_name: name, start_date: startDate, end_date: endDate };
     const item = { app_item_id: sku };
@@ -481,8 +491,10 @@ export async function loadPromotions(filePath, options = {}) {
     input = parseCsv(decoded, options.delimiter, headerRow, fileName);
     format = 'csv';
   }
-  if (!input.records.length) throw errorAt({ fileName }, 'el archivo no contiene promociones.');
-  const result = buildPromotions(input.records, { moneyUnit }, fileName);
+  if (!input.records.length) {
+    throw Object.assign(errorAt({ fileName }, 'el archivo no contiene promociones.'), { code: 'EMPTY_PROMOTIONS' });
+  }
+  const result = buildPromotions(input.records, { moneyUnit, rfpDates: options.rfpDates === true }, fileName);
   return { ...result, meta: { fileName, format, ...(format === 'csv' ? { delimiter: input.delimiter } : { sheet: input.sheet }) } };
 }
 

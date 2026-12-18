@@ -8,6 +8,7 @@ import { TaskEngineService } from '../tasks/task-engine.service';
 import { WebhookSenderService, WebhookPayload } from '../webhooks/webhook-sender.service';
 import { ConfigService } from '@nestjs/config';
 import { decrypt } from '../common/crypto.util';
+import { promotionSourceScope } from '../file-integrations/promotion-source-scope';
 import {
   TargetedPromotionReaderService,
   TargetedPromotionRefreshResult,
@@ -406,6 +407,7 @@ export class HandlerProcessor extends WorkerHost {
       },
       forEachStorePromotionBatch: async (shopExternalId, callback, sftpApplicationId) => {
         if (!brand) throw new Error('Task has no brand linked');
+        const scope = await promotionSourceScope(this.prisma, brand.id, { shopExternalId, sftpApplicationId });
         const batchSize = 1_000;
         let offset = 0;
         let total = 0;
@@ -413,8 +415,7 @@ export class HandlerProcessor extends WorkerHost {
           const promotions = await this.prisma.storePromotion.findMany({
             where: {
               shopExternalId,
-              ...(sftpApplicationId ? { sftpApplicationId } : {}),
-              sftpApplication: { brandId: brand.id, active: true, deletedAt: null },
+              AND: [scope.promotions],
             },
             select: {
               shopExternalId: true,
@@ -471,14 +472,13 @@ export class HandlerProcessor extends WorkerHost {
       },
       forEachBrandPromotionBatch: async (callback) => {
         if (!brand) throw new Error('Task has no brand linked');
+        const scope = await promotionSourceScope(this.prisma, brand.id);
         const batchSize = 1_000;
         let offset = 0;
         let total = 0;
         while (true) {
           const promotions = await this.prisma.storePromotion.findMany({
-            where: {
-              sftpApplication: { brandId: brand.id, active: true, deletedAt: null },
-            },
+            where: scope.promotions,
             select: {
               shopExternalId: true,
               activityId: true,

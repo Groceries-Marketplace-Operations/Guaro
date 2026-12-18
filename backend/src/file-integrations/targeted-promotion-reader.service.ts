@@ -3,6 +3,7 @@ import { FileIntegrationKind } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { detectDelimiter, wildcardToRegExp } from './file-integration.util';
 import { parsePromotionLines, promotionShopIdFromFileName } from './promotion-file.util';
+import { promotionSourceScope } from './promotion-source-scope';
 import { SftpConnectionService } from './sftp-connection.service';
 import { StorePromotionStorageService } from './store-promotion-storage.service';
 
@@ -37,8 +38,12 @@ export class TargetedPromotionReaderService {
     const normalizedShopId = this.normalizeShopId(shopExternalId);
     if (!normalizedShopId) throw new Error('The selected store has no App Shop ID');
 
+    const scope = await promotionSourceScope(this.prisma, brandId, { shopExternalId: shopExternalId.trim() });
+    const matchesShop = (id: string, code: string | null) => scope.scopedIds.has(id)
+      ? code?.trim() === shopExternalId.trim()
+      : this.normalizeShopId(code) === normalizedShopId;
     const applications = await this.prisma.sftpApplication.findMany({
-      where: { brandId, active: true, deletedAt: null },
+      where: scope.applications,
       select: {
         id: true,
         name: true,
@@ -52,7 +57,7 @@ export class TargetedPromotionReaderService {
       orderBy: [{ updatedAt: 'desc' }, { name: 'asc' }],
     });
     if (applications.length === 0) {
-      throw new Error('The selected store brand has no active SFTP application linked');
+      throw new Error('No active promotion SFTP account uniquely identifies this store. Check the brand links and App Shop ID.');
     }
 
     const candidates: RemoteCandidate[] = [];
@@ -66,7 +71,7 @@ export class TargetedPromotionReaderService {
           const files = (await client.list(rootPath)).filter(file => file.type === '-' && matcher.test(file.name));
           filesScanned += files.length;
           const matching = files
-            .filter(file => this.normalizeShopId(promotionShopIdFromFileName(file.name)) === normalizedShopId)
+            .filter(file => matchesShop(application.id, promotionShopIdFromFileName(file.name)))
             .sort((left, right) => right.modifyTime - left.modifyTime || right.name.localeCompare(left.name));
           const latest = matching[0];
           if (latest) {
@@ -104,7 +109,7 @@ export class TargetedPromotionReaderService {
       return parsePromotionLines(lines, delimiter);
     });
     const selectedRows = parsed.rows.filter(
-      row => this.normalizeShopId(row.shopExternalId) === normalizedShopId,
+      row => matchesShop(selected.sftpApplicationId, row.shopExternalId),
     );
     if (parsed.rows.length > 0 && selectedRows.length === 0) {
       throw new Error(
