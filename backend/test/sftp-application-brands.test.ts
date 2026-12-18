@@ -3,7 +3,10 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { BadRequestException, ConflictException, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
+import { Reflector } from '@nestjs/core';
 import { PERMISSIONS_KEY } from '../src/access-control/permissions.decorator';
+import { WriteAccessGuard } from '../src/auth/guards/write-access.guard';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { UpdateSftpApplicationDto } from '../src/sftp-applications/dto/update-sftp-application.dto';
 import { SftpApplicationsController } from '../src/sftp-applications/sftp-applications.controller';
@@ -73,9 +76,13 @@ test('validates distinct UUIDs and explicit purpose, preserving empty selection 
 });
 
 test('changing brand links requires write permission, listing requires view permission', () => {
-  assert.deepEqual(Reflect.getMetadata(PERMISSIONS_KEY, SftpApplicationsController), ['sftp_applications.manage']);
-  for (const fn of ['create', 'update', 'remove'] as const) {
-    assert.deepEqual(Reflect.getMetadata(PERMISSIONS_KEY, SftpApplicationsController.prototype[fn]), ['sftp_applications.update']);
+  const reflector = new Reflector();
+  for (const fn of ['list', 'brandOptions', 'create', 'update', 'remove'] as const) {
+    const handler = SftpApplicationsController.prototype[fn];
+    const view = reflector.getAllAndOverride(PERMISSIONS_KEY, [handler, SftpApplicationsController]);
+    assert.deepEqual(view, ['sftp_applications.manage']);
+    const guards = Reflect.getMetadata(GUARDS_METADATA, handler) ?? [];
+    assert.equal(guards.includes(WriteAccessGuard), fn !== 'list' && fn !== 'brandOptions');
   }
 });
 

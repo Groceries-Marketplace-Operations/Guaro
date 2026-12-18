@@ -42,6 +42,7 @@ test('SFTP connection tests and updates each require their own grant and directo
   for (const action of ['create', 'update', 'remove', 'test'] as const) {
     const write = action === 'test' ? 'sftp_applications.test' : 'sftp_applications.update';
     const other = action === 'test' ? 'sftp_applications.update' : 'sftp_applications.test';
+    assert.equal(await allowed(SftpApplicationsController, action, 'admin', [view]), false);
     assert.equal(await allowed(SftpApplicationsController, action, 'admin', [view, other]), false);
     assert.equal(await allowed(SftpApplicationsController, action, 'admin', [write]), false);
     assert.equal(await allowed(SftpApplicationsController, action, 'admin', [view, write]), true);
