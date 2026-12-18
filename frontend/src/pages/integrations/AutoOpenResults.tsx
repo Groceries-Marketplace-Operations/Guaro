@@ -1,0 +1,357 @@
+import { useState, useEffect } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { integrationsApi } from '../../api';
+import { useLang, intlLocaleForLang } from '../../i18n';
+import type { AutoOpenPool, AutoOpenExecution, AutoOpenShopResult } from '../../types';
+import './auto-open-results.css';
+
+function useLabels() {
+  const { lang } = useLang();
+  const l = (es: string, en: string, zh: string) => lang === 'es' ? es : lang === 'zh-CN' ? zh : en;
+  const locale = intlLocaleForLang(lang);
+  const n = (value: number) => value.toLocaleString(locale);
+  const time = (date: string) => new Date(date).toLocaleString(locale, {
+    day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
+  const states = {
+    pending: l('Pendiente de validar', 'Awaiting verification', '待验证'),
+    opened: l('Abierta', 'Open', '已确认营业'),
+    closed: l('Sigue cerrada', 'Still closed', '仍未营业'),
+    unverified: l('Sin confirmar', 'Unverified', '未确认'),
+    failed: l('Falló la solicitud', 'Request failed', '请求失败'),
+    emergency: l('Emergencia', 'Emergency', '紧急状态'),
+    cr: l('Protección CR', 'CR protection', 'CR 保护'),
+    configuration: l('Sin aplicación', 'Missing application', '缺少应用'),
+    simulation: l('Simulada', 'Simulated', '模拟'),
+  };
+  const reasons: Record<string, string> = {
+    pending: l('DiDi aceptó la apertura. Falta consultar shop/detail', 'Accepted. Waiting for shop/detail', 'DiDi 已接受，等待查询 shop/detail'),
+    verify_auth: l('DiDi aceptó la apertura. Falló la autenticación al verificar', 'Accepted. Verification authentication failed', '请求已接受，验证时认证失败'),
+    biz_open: l('DiDi confirmó la tienda abierta', 'DiDi confirmed the store is open', 'DiDi 确认营业') + ' (biz_status = 1)',
+    biz_closed: l('DiDi aceptó la solicitud y reportó la tienda cerrada', 'DiDi accepted the request but reported closed', 'DiDi 接受请求后仍显示关闭') + ' (biz_status = 2)',
+    auth: l('Falló la autenticación en DiDi', 'DiDi authentication failed', 'DiDi 认证失败'),
+    request: l('No se pudo solicitar la apertura', 'Opening request failed', '开店请求失败'),
+    no_ack: l('Sin respuesta válida a la solicitud de apertura', 'No valid acknowledgement', '未收到有效回执'),
+    identity: l('Los identificadores de la tienda no coinciden', 'Store identifiers did not match', '店铺标识不匹配'),
+    detail: l('DiDi aceptó la solicitud. No se pudo leer el estado', 'Accepted, status lookup failed', '请求已接受，查询状态失败'),
+    unknown_status: l('DiDi devolvió un estado desconocido', 'Unrecognized store status', '未知营业状态'),
+    emergency: l('Omitida por una emergencia vigente', 'Skipped due to emergency', '紧急状态，已跳过'),
+    cr: l('Omitida por protección de tasa de finalización', 'Skipped due to completion rate protection', '完单率保护，已跳过'),
+    configuration: l('La marca no tiene una aplicación activa', 'No active application for this brand', '品牌无有效应用'),
+    simulation: l('Candidata en la simulación. Sin llamadas a DiDi', 'Eligible during simulation. DiDi was not called', '模拟可开店，未调用 DiDi'),
+  };
+  const status = {
+    done: l('Completada', 'Completed', '已完成'),
+    failed: l('Fallida', 'Failed', '失败'),
+    running: l('En curso', 'Running', '执行中'),
+    pending: l('En espera', 'Pending', '待执行'),
+    partial_success: l('Con incidencias', 'Needs review', '需检查'),
+    cancelled: l('Cancelada', 'Cancelled', '已取消'),
+  };
+  const phase = (run: Summary) => run.status !== 'running' ? status[run.status]
+    : run.dryRun ? l('Simulando', 'Simulating', '模拟中')
+    : run.verificationStartedAt ? l('2 de 2 · Validando con shop/detail', '2 of 2 · Checking shop/detail', '2/2 · 正在查询 shop/detail')
+    : l('1 de 2 · Solicitando aperturas', '1 of 2 · Sending opening requests', '1/2 · 正在请求开店');
+  return { l, n, time, states, reasons, phase };
+}
+
+type Summary = NonNullable<AutoOpenPool['lastExecution']>;
+function active(run?: Summary) { return run?.status === 'pending' || run?.status === 'running'; }
+function legacy(run: Summary) { return !active(run) && run.shopsUnverified == null; }
+
+export function OpenGuide({ hasCR = false }: { hasCR?: boolean }) {
+  const { l, states } = useLabels();
+  return <section className="ao-guide">
+    <div>
+      <strong>{l('Cobertura actual', 'Current coverage', '当前覆盖范围')}</strong>
+      <span>{l('El resumen muestra qué tiendas podrían abrirse ahora. En Resultados verás lo que pasó en cada ejecución.',
+        'The overview estimates eligibility now. Results show what happened in each run.',
+        '概览显示当前可开店范围，执行结果显示每次运行的实际情况。')}</span>
+    </div>
+    <details>
+      <summary>{l('Qué significa cada indicador', 'What the numbers mean', '指标说明')}</summary>
+      <h4>{l('Cobertura de los pools', 'Pool coverage', '分组覆盖范围')}</h4>
+      <dl className="ao-glossary">
+        <div><dt>{l('Pools y marcas', 'Pools and brands', '分组和品牌')}</dt><dd>{l(
+          'Un pool agrupa marcas con el mismo horario y modo. El resumen suma todos los pools, incluso los inactivos. Una marca y sus tiendas cuentan una vez por cada pool al que pertenecen.',
+          'A pool groups brands by schedule and mode. Totals include inactive pools and count each brand and its stores once per membership.',
+          '分组内的品牌使用同一时间表和模式。汇总包含停用的分组，品牌和店铺按所属分组分别计数。')}</dd></div>
+        <div><dt>{l('Tiendas locales', 'Local stores', '本地店铺')}</dt><dd>{l(
+          'Tiendas registradas en Tequila que siguen en el catálogo de esas marcas. Incluye abiertas, cerradas y protegidas.',
+          'Stores in the Tequila catalog for these brands, including open, closed and protected stores.',
+          '这些品牌在 Tequila 目录中的店铺，包含营业、关闭和受保护的店铺。')}</dd></div>
+        <div><dt>{l('Candidatas', 'Candidates', '候选店铺')}</dt><dd>{l(
+          'Tiendas locales menos las que tienen problemas de configuración o alguna protección. Se revisan las protecciones de nuevo antes de abrir.',
+          'Local stores minus those with configuration issues or protections. Protections are checked again before opening.',
+          '本地店铺扣除配置异常和受保护的店铺。开店前再次检查保护状态。')}</dd></div>
+        <div><dt>{l('Problemas de configuración', 'Configuration issues', '配置异常')}</dt><dd>{l(
+          'La marca carece de una aplicación activa para comunicarse con DiDi. Estas tiendas cuentan como fallidas al ejecutar.',
+          'The brand has no active DiDi application. These stores count as failed at run time.',
+          '品牌未关联有效的 DiDi 应用，运行时计入失败。')}</dd></div>
+        <div><dt>{l('Protegidas por emergencia', 'Emergency-protected', '紧急保护')}</dt><dd>{l(
+          'Una emergencia vigente bloquea la marca completa o las tiendas seleccionadas. Se omiten mientras dure la protección.',
+          'An emergency blocks all or selected stores in a brand. They are skipped while protected.',
+          '紧急规则覆盖整个品牌或指定店铺，保护期间跳过。')}</dd></div>
+        {hasCR && <div><dt>{l('Protegidas por CR hoy', 'CR protection today', '今日完单率保护')}</dt><dd>{l(
+          'Un cierre por baja tasa de finalización de órdenes (CR) impide la reapertura automática hasta las 04:00 locales.',
+          'A low completion rate (CR) closure prevents automatic reopening until 04:00 local time.',
+          '完单率过低触发关店，自动开店保护持续至当地时间 04:00。')}</dd></div>}
+      </dl>
+      <h4>{l('Resultados de una ejecución', 'Run results', '执行结果')}</h4>
+      <dl className="ao-glossary">
+        <div><dt>{l('Pendientes de validar', 'Awaiting verification', '待验证')}</dt><dd>{l(
+          'DiDi aceptó la solicitud. La consulta de estado sigue en cola o en curso.',
+          'DiDi accepted the request. The status check is queued or in progress.', '请求已接受，正在等待或执行状态查询。')}</dd></div>
+        <div><dt>{l('Abiertas', 'Confirmed open', '确认营业')}</dt><dd>{l(
+          'DiDi confirmó la tienda abierta al consultar su estado. En el historial antiguo solo se registraban solicitudes aceptadas.',
+          'DiDi reported the store open when checked. Older runs only recorded accepted requests.', '查询时 DiDi 确认营业。旧记录只显示已接受的请求。')}</dd></div>
+        <div><dt>{l('Fallidas', 'Failed', '失败')}</dt><dd>{l(
+          'Faltó configuración, falló la solicitud o DiDi reportó la tienda cerrada tras aceptar la apertura.',
+          'Configuration was missing, the request failed or DiDi reported the store closed after acceptance.', '配置缺失、请求失败或接受后复查仍已关闭。')}</dd></div>
+        <div><dt>{l('Sin confirmar', 'Unverified', '未确认')}</dt><dd>{l(
+          'Faltó una respuesta fiable de apertura o de estado. No sabemos si abrió.',
+          'No reliable acknowledgement or status was available. The outcome is unknown.', '请求回执或状态不可靠，无法确认是否营业。')}</dd></div>
+        <div><dt>{l('Omitidas y simuladas', 'Skipped and simulated', '跳过和模拟')}</dt><dd>{l(
+          'Las omitidas estaban protegidas. Las simuladas son las candidatas de un DRY RUN. En ambos casos se evita enviar la apertura.',
+          'Skipped stores were protected. Simulated stores were eligible in a DRY RUN. Neither receives an opening request.',
+          '跳过的店铺受保护，模拟的店铺符合模拟运行条件。两者均不发送开店请求。')}</dd></div>
+      </dl>
+    </details>
+    <details>
+      <summary>{l('Cómo validamos la apertura', 'How opening is verified', '如何验证开店')}</summary>
+      <ol>
+        <li>{l('Para calcular las candidatas restamos del total las tiendas sin aplicación activa y las protegidas. Antes de abrir volvemos a comprobar las protecciones.',
+          'We select stores with an active application and skip protected stores before opening.',
+          '筛选应用有效的店铺，开店前跳过受保护的店铺。')}</li>
+        <li>{l('En LIVE enviamos setStatus a las tiendas candidatas de todas las marcas del pool. Si DiDi acepta la solicitud, la tienda queda pendiente de validar.',
+          'In LIVE mode, we send setStatus for eligible stores across all brands in the pool. Accepted requests await verification.',
+          '正式运行时，向组内所有品牌的候选店铺发送 setStatus，已接受的请求等待验证。')}</li>
+        <li>{l('Cuando terminan todos los intentos del pool, una cola independiente consulta únicamente las solicitudes aceptadas. El resumen final espera a que termine la validación.',
+          'After all opening attempts in the pool finish, a separate queue checks accepted requests only. The final summary waits for verification.',
+          '组内所有开店尝试结束后，独立队列仅验证已接受的请求。验证结束后发送汇总。')}</li>
+        <li>{l('Consultamos shop/detail y comprobamos Shop ID y AppShopID. Si biz_status es 1, la tienda está abierta. Si es 2, sigue cerrada y cuenta como fallida.',
+          'We match both store IDs in shop/detail. A biz_status of 1 confirms open. A 2 means still closed and counts as failed.',
+          '通过 shop/detail 核对两个店铺标识。biz_status 为 1 表示营业，为 2 表示仍关闭，计入失败。')}</li>
+        <li>{l('Si falta una respuesta fiable, queda sin confirmar. No repetimos la apertura. El resultado refleja ese momento y no indica si ya estaba abierta.',
+          'Inconclusive readings stay unverified. We never repeat a write to verify it. This snapshot cannot tell if the store was already open.',
+          '无法可靠确认时标记为未确认，不重复请求开店。结果仅代表查询时的状态，无法判断之前是否已营业。')}</li>
+      </ol>
+      <div className="ao-legend">
+        {(['pending', 'opened', 'closed', 'failed', 'unverified'] as const).map(value =>
+          <span className="ao-badge" key={value} data-tone={value}>{states[value]}</span>)}
+      </div>
+      <p>{l('DRY RUN simula la selección sin contactar a DiDi. Las consultas de apertura no validan horarios especiales.',
+        'DRY RUN simulates selection without contacting DiDi. Opening checks do not verify special hours.',
+        '模拟运行不调用 DiDi。开店验证不核实特殊营业时间。')}</p>
+    </details>
+  </section>;
+}
+
+function Counts({ run, filter, choose }: { run: Summary; filter?: string; choose?: (key: string) => void }) {
+  const { l, n } = useLabels();
+  const items: Array<[string, string, number]> = [
+    ['', l('Tiendas', 'Stores', '店铺'), run.totalShops],
+    run.dryRun ? ['simulation', l('Simuladas', 'Simulated', '模拟'), run.shopsWouldOpen]
+      : ['opened', legacy(run) ? l('Aceptadas', 'Accepted', '请求已接受') : l('Abiertas', 'Confirmed open', '确认营业'), run.shopsOpened],
+    ['failed', l('Fallidas', 'Failed', '失败'), run.shopsFailed],
+  ];
+  if (!run.dryRun && active(run)) items.push(['pending', l('Pendientes de validar', 'Awaiting verification', '待验证'), run.shopsPendingVerification ?? 0]);
+  if (!run.dryRun && !legacy(run)) items.push(['unverified', l('Sin confirmar', 'Unverified', '未确认'), run.shopsUnverified ?? 0]);
+  items.push(['skipped', l('Omitidas', 'Skipped', '已跳过'), run.shopsSkippedEmergency + (run.shopsSkippedCrClosure ?? 0)]);
+  return <span className="ao-counts">{items.map(([id, label, amount]) => {
+    const content = <><span>{label}</span><b>{n(amount)}</b></>;
+    const tone = legacy(run) || !amount ? '' : id;
+    return choose
+      ? <button key={id} type="button" data-tone={tone} aria-pressed={filter === id} onClick={() => choose(id)}>{content}</button>
+      : <span key={id} data-tone={tone}>{content}</span>;
+  })}</span>;
+}
+
+export function LastOpening({ run, toggle, expanded }: { run: AutoOpenPool['lastExecution']; toggle: () => void; expanded: boolean }) {
+  const { l, phase, time } = useLabels();
+  if (expanded) return null;
+  if (!run) return <p className="ao-no-run">{l('Aún no hay ejecuciones registradas.', 'No runs recorded yet.', '暂无执行记录。')}</p>;
+  return <button type="button" className="ao-last" onClick={toggle} aria-expanded={expanded}>
+    <span className="ao-run-label"><strong>{l('Última ejecución', 'Latest run', '最近执行')} · {run.dryRun ? 'DRY RUN' : 'LIVE'}</strong>
+      <span>{time(run.createdAt)} · {phase(run)}</span>
+      {legacy(run) && !run.dryRun && <span>{l('Sin validación posterior', 'No follow-up check', '未复查')}</span>}
+    </span>
+    {!active(run) && <Counts run={run} />}
+    <span className="ao-link">{expanded ? l('Ocultar resultados', 'Hide results', '隐藏结果') : l('Ver resultados', 'View results', '查看结果')} {expanded ? '▴' : '▾'}</span>
+  </button>;
+}
+
+// The parent is reconciled when each brand finishes. While running, use the
+// brand checkpoints so the counters and the store rows advance together.
+function checkpointTotals(run: AutoOpenExecution): Summary {
+  if (!active(run) || !run.brandRuns?.length) return run;
+  const totals = { ...run, totalShops: 0, shopsOpened: 0, shopsWouldOpen: 0, shopsFailed: 0,
+    shopsSkippedEmergency: 0, shopsSkippedCrClosure: 0, shopsUnverified: 0, shopsPendingVerification: 0 };
+  for (const brand of run.brandRuns) {
+    totals.totalShops += brand.totalShops;
+    totals.shopsOpened += brand.shopsOpened;
+    totals.shopsWouldOpen += brand.shopsWouldOpen;
+    totals.shopsFailed += brand.shopsFailed;
+    totals.shopsSkippedEmergency += brand.shopsSkippedEmergency;
+    totals.shopsSkippedCrClosure += brand.shopsSkippedCrClosure ?? 0;
+    totals.shopsPendingVerification += brand.shopsPendingVerification ?? 0;
+    totals.shopsUnverified += brand.shopsUnverified ?? 0;
+  }
+  return totals;
+}
+
+function ExecutionDetails({ poolId, run }: { poolId: string; run: AutoOpenExecution }) {
+  const { l, n, reasons, states, time, phase } = useLabels();
+  const [brandRunId, setBrand] = useState('');
+  const [outcome, setOutcome] = useState('');
+  const [text, setText] = useState('');
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const old = legacy(run);
+  const busy = active(run);
+  useEffect(() => {
+    if (!busy && outcome === 'pending') { setOutcome(''); setPage(1); }
+  }, [busy, outcome]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { setSearch(text.trim()); setPage(1); }, 300);
+    return () => window.clearTimeout(timer);
+  }, [text]);
+  const q = useQuery({
+    queryKey: ['auto-open-results', poolId, run.id, brandRunId, outcome, search, page, busy],
+    queryFn: () => integrationsApi.openResults(poolId, run.id, {
+      page, search: search || undefined, brandRunId: brandRunId || undefined, outcome: outcome || undefined,
+    }).then(res => res.data),
+    enabled: !old,
+    refetchInterval: busy ? 5000 : false,
+  });
+  const pick = (value: string) => { setOutcome(value); setPage(1); };
+  const response = q.data;
+  const previous = run.brandRuns?.length ? run.brandRuns : run.logs?.brands ?? [];
+  const hasCR = run.shopsSkippedCrClosure != null;
+  const runs = run.brandRuns ?? [];
+  const totalPages = Math.max(1, Math.ceil((response?.total ?? 0) / 25));
+  const retry = <button type="button" className="btn btn-ghost btn-sm" onClick={() => q.refetch()}>{l('Reintentar', 'Retry', '重试')}</button>;
+  const options = [
+    ['', l('Todos los resultados', 'All results', '所有结果')],
+    ...(run.dryRun ? [['simulation', states.simulation]] : [
+      ...(busy || outcome === 'pending' ? [['pending', states.pending]] : []),
+      ['opened', states.opened], ['unverified', states.unverified],
+      ['request_failed', states.failed], ['closed', states.closed],
+    ]),
+    ['failed', l('Todas las fallidas', 'All failures', '所有失败')], ['configuration', states.configuration],
+    ['skipped', l('Todas las omitidas', 'All skipped', '所有跳过')], ['emergency', states.emergency],
+    ...(hasCR ? [['cr', states.cr]] : []),
+  ];
+  return <>
+    {busy && <p role="status">{phase(run)} · {run.verificationStartedAt
+      ? l('Aperturas terminadas', 'Opening attempts complete', '开店请求结束')
+      : run.brandsCompleted + '/' + run.totalBrands + ' ' + l('marcas', 'brands', '品牌')} {run.currentBrand} · {run.progressPercent}%</p>}
+    {run.errorMessage && (old || run.status === 'failed') && <p className="ao-warning">{run.errorMessage}</p>}
+    {!old && <small className="ao-hint">{l('Totales de la ejecución. Elige un resultado para filtrar las tiendas.',
+      'Run totals. Select a result to filter stores.', '执行总数。选择结果以筛选店铺。')}</small>}
+    <Counts run={checkpointTotals(run)} filter={outcome} choose={old ? undefined : pick} />
+    {old ? <>
+      <p className="ao-note">{run.dryRun
+        ? l('Simulación anterior sin detalle por tienda.', 'Earlier simulation without store details.', '早期模拟没有店铺明细。')
+        : l('Esta ejecución es anterior a la validación. DiDi aceptó las solicitudes indicadas, pero no se consultó el estado después. Solo se conservan los errores registrados.',
+        'This run predates verification. Accepted requests have no follow-up reading. Only recorded errors are available.',
+        '此执行早于状态验证。请求被接受后未复查，仅保留已记录的错误。')}</p>
+      <div className="ao-legacy">{previous.map((b, i) => (
+        <div key={i}><strong>{b.brandName}</strong>{' · '}
+          {n(run.dryRun ? b.shopsWouldOpen : b.shopsOpened)} {run.dryRun ? l('simuladas', 'simulated', '模拟') : l('aceptadas', 'accepted', '已接受')}
+          {' · '}{n(b.shopsFailed ?? 0)} {l('fallidas', 'failed', '失败')}
+          {' · '}{n(b.shopsSkippedEmergency ?? 0)} {l('por emergencia', 'emergency', '紧急状态')}
+          {b.shopsSkippedCrClosure ? ' · CR ' + n(b.shopsSkippedCrClosure) : ''}
+          <div>{'errorMessage' in b ? b.errorMessage : 'error' in b ? b.error : null}</div>
+          {!!b.shopErrors?.length && <details><summary>{l('Errores registrados', 'Recorded errors', '错误记录')}</summary>
+            {b.shopErrors.map(e => <p key={e.shopId}>{e.shopId} · {e.appShopId} — {e.error}</p>)}</details>}
+        </div>
+      ))}</div>
+    </> : <>
+      {run.dryRun && <p className="ao-note">{l('Simulación. No se enviaron aperturas a DiDi.', 'Simulation. No requests sent to DiDi.', '仅模拟，未发送开店请求。')}</p>}
+      {runs.some(b => b.errorMessage && !b.shopsFailed && !b.shopsUnverified) &&
+        runs.filter(b => b.errorMessage && !b.shopsFailed && !b.shopsUnverified).map(b =>
+          <p key={b.id} className="ao-warning">{b.brandName} — {b.errorMessage}</p>)}
+      <div className="ao-filters">
+        <input type="search" className="form-input" value={text} onChange={e => setText(e.target.value)}
+          maxLength={120} placeholder={l('Tienda, Shop ID o AppShopID', 'Store, Shop ID or AppShopID', '店铺、Shop ID 或 AppShopID')}
+          aria-label={l('Buscar tienda', 'Find store', '查找店铺')}/>
+        <select className="form-select" value={brandRunId} aria-label={l('Marca', 'Brand', '品牌')}
+          onChange={e => { setBrand(e.target.value); setPage(1); }}>
+          <option value="">{l('Todas las marcas', 'All brands', '所有品牌')}</option>
+          {runs.map(b => <option key={b.id} value={b.id}>{b.brandName}</option>)}
+        </select>
+        <select className="form-select" value={outcome} onChange={e => pick(e.target.value)} aria-label={l('Resultado', 'Result', '结果')}>
+          {options.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </select>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => {
+          setBrand(''); setText(''); setSearch(''); pick('');
+        }}>{l('Limpiar', 'Clear', '清除')}</button>
+      </div>
+      {q.isError ? <p role="alert">{l('No se pudo cargar el detalle.', 'Unable to load results.', '无法加载明细。')} {retry}</p>
+        : !response ? <p role="status">{l('Cargando resultados…', 'Loading results…', '加载中…')}</p>
+        : <>
+          {response.data.length ? <div className="ao-table-wrap" tabIndex={0}>
+            <table className="ao-table">
+              <thead><tr>
+                <th>{l('Resultado', 'Result', '结果')}</th><th>{l('Tienda', 'Store', '店铺')}</th>
+                <th>{l('Marca', 'Brand', '品牌')}</th><th>{l('Validación', 'Evidence', '验证')}</th>
+                <th>{l('Hora del registro', 'Local time', '本地时间')}</th>
+              </tr></thead>
+              <tbody>{response.data.map((r: AutoOpenShopResult) =>
+                <tr key={r.brandRunId + r.shopId}>
+                  <td><span className="ao-badge" data-tone={r.outcome}>{states[r.outcome]}</span></td>
+                  <td><strong>{r.shopName || r.appShopId}</strong><small>Shop ID {r.shopId}</small><small>AppShopID {r.appShopId}</small></td>
+                  <td>{r.brandRun.brandName}</td>
+                  <td>{reasons[r.reason] ?? r.reason}{r.code && <small>DiDi · {r.code}</small>}</td>
+                  <td>{time(r.recordedAt)}</td>
+                </tr>)}</tbody>
+            </table>
+          </div> : <p role="status" className="ao-note">{busy && !search && !brandRunId && !outcome
+            ? l('Esperando el primer lote…', 'Waiting for the first batch…', '正在等待首批结果…')
+            : l('No hay resultados para esta selección.', 'No matching results.', '没有匹配的结果。')}</p>}
+          <div className="ao-pages">
+            <span>{n(response.total)} {l('tiendas', 'stores', '店铺')}</span>
+            <button type="button" className="btn btn-ghost btn-sm" disabled={page === 1} onClick={() => setPage(page - 1)}>{l('Anterior', 'Previous', '上一页')}</button>
+            <span>{page} / {totalPages}</span>
+            <button type="button" className="btn btn-ghost btn-sm" disabled={page >= totalPages} onClick={() => setPage(page + 1)}>{l('Siguiente', 'Next', '下一页')}</button>
+          </div>
+        </>}
+    </>}
+  </>;
+}
+
+export function OpeningHistory({ pool }: { pool: AutoOpenPool }) {
+  const { l, time, phase } = useLabels();
+  const qc = useQueryClient();
+  const [selected, setSelected] = useState('');
+  const [page, setPage] = useState(1);
+  const q = useQuery({
+    queryKey: ['auto-open-executions', pool.id, page],
+    queryFn: () => integrationsApi.listExecutions(pool.id, page).then(r => r.data as { data: AutoOpenExecution[]; total: number }),
+    refetchInterval: query => query.state.data?.data.some(active) ? 5000 : 60_000,
+  });
+  const runs = q.data?.data ?? [];
+  const run = runs.find(e => e.id === selected) ?? runs[0];
+  return <section className="auto-open-history ao-results">
+    <div className="ao-run-picker">
+      <h3>{l('Resultados por tienda', 'Store results', '店铺结果')}</h3>
+      {run && <select className="form-select" value={run.id} aria-label={l('Ejecución', 'Run', '执行')}
+        onChange={e => setSelected(e.target.value)}>
+        {runs.map(e => <option key={e.id} value={e.id}>{time(e.createdAt)} · {e.dryRun ? 'DRY RUN' : 'LIVE'} · {phase(e)}</option>)}
+      </select>}
+      {page > 1 && <button className="btn btn-ghost btn-sm" type="button" onClick={() => { setSelected(''); setPage(page - 1); }}>{l('Más recientes', 'Newer', '较新')}</button>}
+      {(q.data?.total ?? 0) > page * 20 && <button className="btn btn-ghost btn-sm" type="button" onClick={() => { setSelected(''); setPage(page + 1); }}>{l('Más antiguas', 'Older', '较早')}</button>}
+      <button type="button" className="btn btn-ghost btn-sm" disabled={q.isFetching}
+        onClick={() => {
+          void q.refetch();
+          void qc.invalidateQueries({ queryKey: ['auto-open-results', pool.id] });
+          void qc.invalidateQueries({ queryKey: ['auto-open-pools'] });
+        }}>{l('Actualizar', 'Refresh', '刷新')}</button>
+    </div>
+    {q.isError ? <p role="alert">{l('Error al consultar el historial.', 'History unavailable.', '无法加载历史。')}</p>
+      : q.isLoading ? <p>{l('Consultando historial…', 'Loading history…', '加载历史…')}</p>
+      : run ? <ExecutionDetails key={run.id} poolId={pool.id} run={run}/>
+      : <p className="ao-note">{l('Todavía no se ha ejecutado este grupo. Aquí verás los resultados por tienda.', 'This pool has not run yet. Store results will appear here.', '此组尚未执行，店铺结果将在此显示。')}</p>}
+  </section>;
+}

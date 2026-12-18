@@ -30,6 +30,7 @@ import { ForcedOpenService } from './forced-open.service';
 import { ForcedOpenProcessor } from './forced-open.processor';
 import { AutoOpenPoolsController } from './auto-open-pools.controller';
 import { AutoOpenPoolsService } from './auto-open-pools.service';
+import { AutoOpenVerificationProcessor } from './auto-open-verification.processor';
 import { AutoOpenProcessor } from './auto-open.processor';
 import { AutoOpenRecoveryService } from './auto-open-recovery.service';
 import { AutoOpenScheduler } from './auto-open.scheduler';
@@ -47,7 +48,7 @@ import { NetoAutomationService } from './neto-automation.service';
     BullModule.registerQueue({ name: 'auto-fetch' }),
     BullModule.registerQueue({ name: 'store-emergency' }),
     BullModule.registerQueue({ name: 'forced-open' }),
-    BullModule.registerQueue({ name: 'auto-open' }),
+    BullModule.registerQueue({ name: 'auto-open' }, { name: 'auto-open-verification' }),
     PrismaModule,
     WebhooksModule,
     ConfigModule,
@@ -76,6 +77,7 @@ import { NetoAutomationService } from './neto-automation.service';
     AutoOpenPoolsService,
     AutoOpenSelectionService,
     AutoOpenProcessor,
+    AutoOpenVerificationProcessor,
     AutoOpenRecoveryService,
     AutoOpenScheduler,
     NetoAutomationService,

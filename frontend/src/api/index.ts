@@ -7,6 +7,7 @@ import type {
   StoreEmergencyTarget,
   StoreEmergencyTimelineResponse,
   AutoOpenPoolStoresResponse,
+  AutoOpenShopResult,
   AutoOpenStoreInclusion,
 } from '../types';
 
@@ -663,6 +664,11 @@ export const integrationsApi = {
       inclusion?: AutoOpenStoreInclusion;
     },
   ) => client.get<AutoOpenPoolStoresResponse>(`/integrations/auto-open/pools/${id}/stores`, { params }),
+  openResults: (poolId: string, executionId: string, params: {
+    page: number; brandRunId?: string; outcome?: string; search?: string;
+  }) => client.get<{ data: AutoOpenShopResult[]; total: number; page: number; limit: number }>(
+    `/integrations/auto-open/pools/${poolId}/executions/${executionId}/results`, { params },
+  ),
   listExecutions: (poolId: string, page = 1) =>
     client.get(`/integrations/auto-open/pools/${poolId}/executions`, { params: { page } }),
   sendNotification: (data: { title?: string; message: string; webhookIds: string[]; color?: string }) =>

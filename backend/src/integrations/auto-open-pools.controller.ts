@@ -1,5 +1,6 @@
+import { ListAutoOpenResultsDto } from './dto/list-auto-open-results.dto';
 import {
-  Body, Controller, Delete, Get, Param, ParseIntPipe,
+  Body, Controller, Delete, Get, Param, ParseIntPipe, ParseUUIDPipe,
   Patch, Post, Query, DefaultValuePipe, UseGuards,
 } from '@nestjs/common';
 import { AccountRole } from '@prisma/client';
@@ -67,6 +68,16 @@ export class AutoOpenPoolsController {
     @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit: number,
   ) {
     return this.svc.listExecutions(id, page, limit);
+  }
+
+  @Get('pools/:id/executions/:executionId/results')
+  @Roles(AccountRole.admin, AccountRole.super_admin)
+  results(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('executionId', ParseUUIDPipe) executionId: string,
+    @Query() query: ListAutoOpenResultsDto,
+  ) {
+    return this.svc.listResults(id, executionId, query);
   }
 
   @Get('pools/:id/stores')

@@ -1695,6 +1695,10 @@ model AutoOpenPoolBrandExclusion {
 }
 
 model AutoOpenExecution {
+  verificationStartedAt DateTime?      @map("verification_started_at") @db.Timestamptz
+  /// Null identifies history recorded before shop/detail verification.
+  shopsPendingVerification Int         @default(0) @map("shops_pending_verification")
+  shopsUnverified       Int?           @map("shops_unverified")
   shopsSkippedCrClosure Int @default(0) @map("shops_skipped_cr_closure")
   id                    String         @id @default(uuid()) @db.Uuid
   poolId                String         @map("pool_id") @db.Uuid
@@ -1729,6 +1733,9 @@ model AutoOpenExecution {
 }
 
 model AutoOpenBrandExecution {
+  /// Null identifies history recorded before shop/detail verification.
+  shopsPendingVerification Int         @default(0) @map("shops_pending_verification")
+  shopsUnverified       Int?           @map("shops_unverified")
   shopsSkippedCrClosure Int @default(0) @map("shops_skipped_cr_closure")
   id                    String         @id @default(uuid()) @db.Uuid
   executionId           String         @map("execution_id") @db.Uuid
@@ -1750,10 +1757,30 @@ model AutoOpenBrandExecution {
 
   execution AutoOpenExecution @relation(fields: [executionId], references: [id], onDelete: Cascade)
 
+  storeResults AutoOpenShopResult[]
+
   @@unique([executionId, brandId])
   @@index([executionId, status])
   @@index([status, updatedAt])
   @@map("auto_open_brand_execution")
+}
+
+// Keep identifiers and display names as observed, even if the catalog changes later.
+model AutoOpenShopResult {
+  brandRunId String   @map("brand_run_id") @db.Uuid
+  shopId     String   @map("shop_id")
+  appShopId  String   @map("app_shop_id")
+  shopName   String?  @map("shop_name")
+  outcome    String
+  reason     String
+  code       String?
+  recordedAt DateTime @map("recorded_at") @db.Timestamptz
+
+  brandRun AutoOpenBrandExecution @relation(fields: [brandRunId], references: [id], onDelete: Cascade)
+
+  @@id([brandRunId, shopId])
+  @@index([brandRunId, outcome])
+  @@map("auto_open_shop_result")
 }
 
 // -------------------- Integrations: Auto Turn Off Items ---------------------
