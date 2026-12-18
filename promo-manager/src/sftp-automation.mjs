@@ -19,10 +19,11 @@ const normalizedHeader = value => String(value ?? '')
   .replace(/[\s_]+/g, '');
 
 const recognizedHeaders = new Set([
-  'shopid', 'storeid', 'activityid', 'activityname', 'startdate', 'enddate',
+  'shopid', 'storeid', 'activityid', 'activityname', 'activitydesc', 'startdate', 'enddate',
   'activitytype', 'activitttype', 'skuid', 'sku', 'discountamount',
   'discountpercentage', 'discpercentage', 'buynum', 'getnum', 'mxnn', 'mxnm',
-  'bxgyx', 'bxgyy', 'finaldiscountedprice', 'activityaction',
+  'bxgyx', 'bxgyy', 'finaldiscountedprice', 'activityaction', 'appitemid',
+  'upc', 'discamount', 'discountperc', 'action',
 ]);
 
 function requiredWallClock(value, label) {
@@ -57,76 +58,118 @@ function csvDelimiter(text) {
   return candidates[0].delimiter;
 }
 
-function csvField(value, delimiter) {
-  const text = String(value ?? '');
-  return /["\r\n]/.test(text) || text.includes(delimiter)
-    ? `"${text.replaceAll('"', '""')}"`
-    : text;
+function dateColumns(row, fileName, excel = false) {
+  if (!row || row.length !== STANDARD_WIDTH) throw new Error(fileName + ': se requieren 14 columnas.');
+  const headers = row.map(normalizedHeader);
+  const hasHeader = headers.filter(value => recognizedHeaders.has(value)).length >= 3;
+  if (!hasHeader && !excel) return { first: 0, start: START_COLUMN, end: END_COLUMN, type: 5 };
+  const column = (...names) => {
+    const found = headers.flatMap((value, i) => names.includes(value) ? [i] : []);
+    if (found.length !== 1) throw new Error(fileName + ': encabezado ausente o ambiguo para ' + names[0] + '.');
+    return found[0];
+  };
+  // Match the converter's common fields. If it would fall back to a positional
+  // layout, a reordered header is unsafe for writing.
+  column('shopid', 'storeid');
+  column('activityid');
+  column('activityname', 'activitydesc');
+  column('sku', 'skuid', 'appitemid', 'upc');
+  column('activityaction', 'action');
+  return { first: 1, start: column('startdate'), end: column('enddate'), type: column('activitytype', 'activitttype') };
 }
 
-function rewriteCsv(buffer, fileName, dates, encoding) {
+function changedDates(row, cols, dates, types, context) {
+  if (!types.has(Number(row[cols.type]))) return new Map();
+  const normalize = value => value instanceof Date
+    ? value.toISOString().slice(0, 19).replace('T', ' ')
+    : String(value ?? '').trim().replace('T', ' ').replace(' :', ' ');
+  const start = normalize(row[cols.start]);
+  const end = normalize(row[cols.end]);
+  if ((dates.startDate || start) > (dates.endDate || end)) {
+    throw new Error(context + ': la fecha inicial quedaría después de la final.');
+  }
+  const changes = new Map();
+  if (dates.startDate && dates.startDate !== start) changes.set(cols.start, dates.startDate);
+  if (dates.endDate && dates.endDate !== end) changes.set(cols.end, dates.endDate);
+  return changes;
+}
+
+// CSV has already been validated. Splice ASCII dates into the original bytes
+// so other rows, line endings, quoting, BOM and Windows-1252 survive exactly.
+function editRecord(bytes, delimiter, changes) {
+  const chunks = [];
+  let quoted = false, column = 0, from = 0, copied = 0, applied = 0;
+  for (let i = 0; i <= bytes.length; i++) {
+    if (bytes[i] === 34) quoted = !quoted;
+    if (quoted || (i < bytes.length && bytes[i] !== delimiter.charCodeAt(0))) continue;
+    const value = changes.get(column++);
+    if (value) {
+      const whole = bytes[from] === 34;
+      chunks.push(bytes.subarray(copied, from), Buffer.from(whole ? '"' + value + '"' : value));
+      copied = i;
+      if (++applied === changes.size) break;
+    }
+    from = i + 1;
+  }
+  if (applied !== changes.size) throw new Error('No se pudo identificar la columna de fecha.');
+  chunks.push(bytes.subarray(copied));
+  return Buffer.concat(chunks);
+}
+
+function rewriteCsv(buffer, fileName, dates, encoding, types) {
   let text;
-  try {
-    text = new TextDecoder(encoding, { fatal: true }).decode(buffer);
-  } catch {
-    throw new Error(`${fileName}: no se pudo leer usando ${encoding}.`);
-  }
+  try { text = new TextDecoder(encoding, { fatal: true }).decode(buffer); }
+  catch { throw new Error(fileName + ': no se pudo leer usando ' + encoding + '.'); }
   const delimiter = csvDelimiter(text);
-  const rows = parse(text, { delimiter, bom: true, relax_column_count: true });
-  const first = rows.find(row => !row.every(value => String(value ?? '').trim() === ''));
-  if (!first || first.length !== STANDARD_WIDTH) {
-    throw new Error(`${fileName}: el formato estándar requiere exactamente 14 columnas.`);
+  const rows = parse(buffer, { delimiter, bom: true, relax_column_count: true, info: true,
+    encoding: encoding === 'windows-1252' ? 'latin1' : 'utf8' });
+  const cols = dateColumns(rows[0]?.record, fileName);
+  const chunks = [];
+  let changedRows = 0, cursor = 0;
+  for (let i = cols.first; i < rows.length; i++) {
+    const { record, info } = rows[i];
+    if (record.every(value => !value.trim())) continue;
+    const context = fileName + ', fila ' + info.lines;
+    if (record.length !== STANDARD_WIDTH) throw new Error(context + ': se esperaban 14 columnas.');
+    const changes = changedDates(record, cols, dates, types, context);
+    if (!changes.size) continue;
+    const start = i ? rows[i - 1].info.bytes : 0;
+    let end = info.bytes;
+    while (end > start && [10, 13].includes(buffer[end - 1])) end--;
+    chunks.push(buffer.subarray(cursor, start), editRecord(buffer.subarray(start, end), delimiter, changes));
+    cursor = end;
+    changedRows++;
   }
-  const firstIndex = rows.indexOf(first);
-  const hasHeader = first.filter(value => recognizedHeaders.has(normalizedHeader(value))).length >= 3;
-  let changedRows = 0;
-  for (let index = hasHeader ? firstIndex + 1 : firstIndex; index < rows.length; index += 1) {
-    const row = rows[index];
-    if (row.every(value => String(value ?? '').trim() === '')) continue;
-    if (row.length !== STANDARD_WIDTH) throw new Error(`${fileName}, fila ${index + 1}: se esperaban 14 columnas.`);
-    if (dates.startDate) row[START_COLUMN] = dates.startDate;
-    if (dates.endDate) row[END_COLUMN] = dates.endDate;
-    const start = String(row[START_COLUMN] ?? '').trim().replace('T', ' ');
-    const end = String(row[END_COLUMN] ?? '').trim().replace('T', ' ');
-    if (start > end) throw new Error(`${fileName}, fila ${index + 1}: la fecha inicial quedaría después de la final.`);
-    changedRows += 1;
-  }
-  const newline = text.includes('\r\n') ? '\r\n' : '\n';
-  const bom = text.startsWith('\uFEFF') ? '\uFEFF' : '';
-  const output = `${bom}${rows.map(row => row.map(value => csvField(value, delimiter)).join(delimiter)).join(newline)}${newline}`;
-  return { buffer: Buffer.from(output, 'utf8'), changedRows, format: 'csv', encoding: 'utf-8' };
+  chunks.push(buffer.subarray(cursor));
+  return { buffer: changedRows ? Buffer.concat(chunks) : buffer, changedRows, format: 'csv', encoding };
 }
 
-function rewriteExcel(buffer, fileName, dates, extension) {
+function rewriteExcel(buffer, fileName, dates, extension, types) {
   let workbook;
-  try {
-    workbook = XLSX.read(buffer, { type: 'buffer', cellDates: true, cellNF: true, UTC: true });
-  } catch (error) {
-    throw new Error(`${fileName}: no se pudo abrir Excel: ${error.message}`);
+  try { workbook = XLSX.read(buffer, { type: 'buffer', cellDates: true, cellNF: true, UTC: true }); }
+  catch (error) { throw new Error(fileName + ': no se pudo abrir Excel: ' + error.message); }
+  const sheets = workbook.SheetNames.map(name => workbook.Sheets[name]).filter(sheet => sheet['!ref']);
+  if (sheets.length !== 1) throw new Error(fileName + ': se requiere una sola hoja de datos.');
+  const sheet = sheets[0];
+  const range = XLSX.utils.decode_range(sheet['!ref']);
+  if (range.s.r !== 0 || range.s.c !== 0 || range.e.c !== STANDARD_WIDTH - 1) {
+    throw new Error(fileName + ': se requieren 14 columnas con encabezados desde A1.');
   }
-  const populatedSheets = workbook.SheetNames.filter(name => {
-    const rows = XLSX.utils.sheet_to_json(workbook.Sheets[name], { header: 1, raw: true, blankrows: false });
-    return rows.length > 0;
-  });
-  if (populatedSheets.length !== 1) throw new Error(`${fileName}: debe contener una sola hoja con datos para editarla automáticamente.`);
-  const sheet = workbook.Sheets[populatedSheets[0]];
-  const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, blankrows: false });
-  const first = rows[0] ?? [];
-  if (first.length !== STANDARD_WIDTH) throw new Error(`${fileName}: el formato estándar requiere exactamente 14 columnas.`);
-  const hasHeader = first.filter(value => recognizedHeaders.has(normalizedHeader(value))).length >= 3;
+  const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, blankrows: true, defval: '' });
+  const cols = dateColumns(rows[0], fileName, true);
   let changedRows = 0;
-  for (let rowIndex = hasHeader ? 1 : 0; rowIndex < rows.length; rowIndex += 1) {
-    const row = rows[rowIndex];
-    if (!row?.length || row.every(value => String(value ?? '').trim() === '')) continue;
-    if (dates.startDate) sheet[XLSX.utils.encode_cell({ r: rowIndex, c: START_COLUMN })] = { t: 's', v: dates.startDate };
-    if (dates.endDate) sheet[XLSX.utils.encode_cell({ r: rowIndex, c: END_COLUMN })] = { t: 's', v: dates.endDate };
-    const start = String(dates.startDate ?? row[START_COLUMN] ?? '').trim().replace('T', ' ');
-    const end = String(dates.endDate ?? row[END_COLUMN] ?? '').trim().replace('T', ' ');
-    if (start > end) throw new Error(`${fileName}, fila ${rowIndex + 1}: la fecha inicial quedaría después de la final.`);
-    changedRows += 1;
+  for (let r = 1; r < rows.length; r++) {
+    const changes = changedDates(rows[r], cols, dates, types, fileName + ', fila ' + (r + 1));
+    if (!changes.size) continue;
+    for (const [c, value] of changes) {
+      const key = XLSX.utils.encode_cell({ r, c });
+      if (sheet[key]?.f || sheet[key]?.F) throw new Error(fileName + ': la celda ' + key + ' contiene una fórmula.');
+      sheet[key] = { t: 's', v: value };
+    }
+    changedRows++;
   }
   const bookType = extension === '.xls' ? 'biff8' : 'xlsx';
-  return { buffer: XLSX.write(workbook, { type: 'buffer', bookType }), changedRows, format: bookType, encoding: null };
+  return { buffer: changedRows ? XLSX.write(workbook, { type: 'buffer', bookType }) : buffer, changedRows, format: bookType, encoding: null };
 }
 
 export function normalizeAutomationDates(input = {}) {
@@ -141,9 +184,10 @@ export function rewritePromotionDates(buffer, fileName, input = {}) {
   const dates = normalizeAutomationDates(input);
   if (!dates.startDate && !dates.endDate) return { buffer, changedRows: 0, format: null, encoding: input.encoding ?? 'utf-8', dates };
   const extension = path.extname(String(fileName)).toLowerCase();
+  const types = new Set(input.types === undefined ? SUPPORTED_TYPES : selectedTypes(input.types));
   const rewritten = ['.xlsx', '.xls'].includes(extension)
-    ? rewriteExcel(buffer, fileName, dates, extension)
-    : rewriteCsv(buffer, fileName, dates, input.encoding ?? 'utf-8');
+    ? rewriteExcel(buffer, fileName, dates, extension, types)
+    : rewriteCsv(buffer, fileName, dates, input.encoding ?? 'utf-8', types);
   return { ...rewritten, dates };
 }
 

@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { AccountRole, AssignmentMode, Country, KaType, MenuIntegration, PaymentMode, PickingMode, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AddRuleCandidateDto } from './dto/add-rule-candidate.dto';
@@ -9,8 +9,22 @@ const BRAND_INCLUDE = {
   owner: { select: { id: true, name: true, email: true } },
   application: { select: { id: true, appId: true, appName: true, country: true } },
   webhooks: { include: { webhook: { select: { id: true, name: true, url: true, isAlerts: true } } } },
-  _count: { select: { shops: true } },
+  _count: { select: { shops: { where: { deletedAt: null } } } },
 } as const;
+
+const DIRECTORY_INCLUDE = {
+  ...BRAND_INCLUDE,
+  application: { select: { ...BRAND_INCLUDE.application.select, deletedAt: true } },
+} as const;
+
+// Application removal is a soft delete and can leave the foreign key populated.
+function withActiveApplication(brand: Prisma.BrandGetPayload<{ include: typeof DIRECTORY_INCLUDE }>) {
+  if (!brand.application || brand.application.deletedAt) {
+    return { ...brand, applicationId: null, application: null };
+  }
+  const { id, appId, appName, country } = brand.application;
+  return { ...brand, application: { id, appId, appName, country } };
+}
 
 export interface BrandFilters {
   page?: number;
@@ -22,6 +36,7 @@ export interface BrandFilters {
   pickingMode?: PickingMode;
   paymentMode?: PaymentMode;
   myBrands?: boolean;
+  application?: 'missing' | 'linked';
 }
 
 @Injectable()
@@ -49,22 +64,51 @@ export class BrandsService {
     if (menuIntegration) where.menuIntegration = menuIntegration;
     if (pickingMode) where.pickingMode = pickingMode;
     if (paymentMode) where.paymentMode = paymentMode;
+    if (filters.application === 'missing') {
+      // Keep this disjunction separate from the name/ID search above.
+      where.AND = [{ OR: [
+        { applicationId: null },
+        { application: { is: { deletedAt: { not: null } } } },
+      ] }];
+    } else if (filters.application === 'linked') {
+      where.application = { is: { deletedAt: null } };
+    } else if (filters.application) {
+      throw new BadRequestException('Invalid application filter');
+    }
 
     const [data, total] = await Promise.all([
-      this.prisma.brand.findMany({ where, include: BRAND_INCLUDE, orderBy: { brandName: 'asc' }, skip, take: limit }),
+      this.prisma.brand.findMany({ where, include: DIRECTORY_INCLUDE, orderBy: [{ brandName: 'asc' }, { id: 'asc' }], skip, take: limit }),
       this.prisma.brand.count({ where }),
+    ]);
+    return { data: data.map(withActiveApplication), total, page, limit };
+  }
+
+  async applicationOptions(country: Country, page: number, limit: number, search?: string) {
+    const q = search?.trim();
+    const where: Prisma.ApplicationWhereInput = {
+      country, deletedAt: null,
+      ...(q && { OR: [{ appName: { contains: q, mode: 'insensitive' } }, { appId: { contains: q } }] }),
+    };
+    page = Math.max(1, page);
+    limit = Math.max(1, Math.min(100, limit));
+    const [data, total] = await Promise.all([
+      this.prisma.application.findMany({ where,
+        select: { id: true, appName: true, appId: true, country: true, createdAt: true },
+        orderBy: [{ appName: 'asc' }, { id: 'asc' }], skip: (page - 1) * limit, take: limit }),
+      this.prisma.application.count({ where }),
     ]);
     return { data, total, page, limit };
   }
 
   async findOne(id: string) {
-    const brand = await this.prisma.brand.findUnique({ where: { id }, include: BRAND_INCLUDE });
+    const brand = await this.prisma.brand.findUnique({ where: { id }, include: DIRECTORY_INCLUDE });
     if (!brand || brand.deletedAt) throw new NotFoundException('Brand not found');
-    return brand;
+    return withActiveApplication(brand);
   }
 
   async create(dto: CreateBrandDto, createdById: string) {
     const { webhookIds, ...brandData } = dto;
+    if (dto.applicationId) await this.validateApplication(this.prisma, dto.applicationId, dto.country);
     const ownerId = await this.assignOwner(dto.kaType, dto.country);
     try {
       return await this.prisma.brand.create({
@@ -121,14 +165,41 @@ export class BrandsService {
       data.owner = ownerId ? { connect: { id: ownerId } } : { disconnect: true };
     }
 
-    // Handle application link/unlink
+    // Serialize with SFTP brand edits and the final store import. An application
+    // change must not break a different brand sharing its promotion account.
     if (applicationId !== undefined) {
-      data.application = applicationId
-        ? { connect: { id: applicationId } }
-        : { disconnect: true };
+      return this.prisma.$transaction(async db => {
+        const [current] = await db.$queryRaw<{ country: Country; ownerId: string | null }[]>`
+          SELECT country, responsable_id AS "ownerId" FROM brand
+          WHERE id = ${id}::uuid AND deleted_at IS NULL FOR UPDATE`;
+        if (!current) throw new NotFoundException('Marca no encontrada.');
+        if (isBpoOnly && current.ownerId !== requesterId) throw new ForbiddenException();
+        if (applicationId) await this.validateApplication(db, applicationId, current.country);
+        const accounts = await db.sftpApplication.findMany({
+          where: { deletedAt: null, purpose: 'promotions', brandLinks: { some: { brandId: id } } },
+          select: { name: true, brandLinks: {
+            where: { brandId: { not: id }, brand: { deletedAt: null } },
+            select: { brand: { select: { applicationId: true } } },
+          } },
+        });
+        const conflict = accounts.find(a => a.brandLinks.some(link =>
+          !applicationId || link.brand.applicationId !== applicationId));
+        if (conflict) {
+          throw new ConflictException(`Esta marca comparte ${conflict.name} con otras marcas de la misma aplicación. Revisa los vínculos en Aplicaciones SFTP antes de cambiarla.`);
+        }
+        data.application = applicationId ? { connect: { id: applicationId } } : { disconnect: true };
+        return db.brand.update({ where: { id }, data, include: BRAND_INCLUDE });
+      });
     }
 
     return this.prisma.brand.update({ where: { id }, data, include: BRAND_INCLUDE });
+  }
+
+  private async validateApplication(db: Prisma.TransactionClient, applicationId: string, country: Country) {
+    const app = await db.application.findFirst({
+      where: { id: applicationId, country, deletedAt: null }, select: { id: true },
+    });
+    if (!app) throw new BadRequestException('Selecciona una aplicación activa del país de la marca.');
   }
 
   async remove(id: string) {

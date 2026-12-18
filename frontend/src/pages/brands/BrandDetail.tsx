@@ -5,11 +5,13 @@ import Topbar from '../../components/layout/Topbar';
 import Modal from '../../components/ui/Modal';
 import StatusBadge from '../../components/ui/StatusBadge';
 import Paginator from '../../components/ui/Paginator';
-import { brandsApi, shopsApi, tasksApi, taskTypesApi, applicationsApi, accountsApi, appConfigApi } from '../../api';
+import { brandsApi, shopsApi, tasksApi, taskTypesApi, accountsApi, appConfigApi } from '../../api';
 import type { AppConfigOption } from '../../types';
 import { useAuth } from '../../auth/AuthContext';
+import { hasPermission } from '../../auth/permissions';
 import { useT } from '../../i18n';
-import type { Brand, BrandItem, BrandMenuCategory, BrandPromotion, Shop, Task, TaskType, Paginated, Application, Country } from '../../types';
+import type { Brand, BrandItem, BrandMenuCategory, BrandPromotion, Shop, Task, TaskType, Paginated } from '../../types';
+import BrandApplicationPanel from './BrandApplicationPanel';
 
 const COUNTRY_EMOJI: Record<string, string> = { MX: '🇲🇽', CO: '🇨🇴', CR: '🇨🇷' };
 
@@ -24,7 +26,7 @@ function fmt(val?: string | null) {
 }
 
 function normalizeShopSearch(value?: string | null) {
-  return (value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase().trim();
+  return (value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 }
 
 function safeExternalUrl(value?: string | null): string | null {
@@ -145,9 +147,11 @@ export default function BrandDetail() {
   const t = useT();
   const roles = account?.roles ?? [];
   const isAdmin = roles.some(r => r === 'admin' || r === 'super_admin');
+  const canLinkApplication = isAdmin && hasPermission(account, 'brands.update');
   const isBpo   = roles.some(r => r === 'bpo') && !isAdmin;
 
   const [tab, setTab] = useState<'shops' | 'menu' | 'promotions' | 'tasks'>('shops');
+  const [shopSearch, setShopSearch] = useState('');
   const [menuPage, setMenuPage] = useState(1);
   const [menuSearch, setMenuSearch] = useState('');
   const [promotionPage, setPromotionPage] = useState(1);
@@ -169,10 +173,7 @@ export default function BrandDetail() {
   const [selectedOwnerId, setSelectedOwnerId] = useState('');
   const [savingOp, setSavingOp] = useState(false);
   const [openChangeApp, setOpenChangeApp] = useState(false);
-  const [selectedAppId, setSelectedAppId] = useState('');
-  const [savingApp, setSavingApp] = useState(false);
   const [selectedShopIds, setSelectedShopIds] = useState<Set<string>>(new Set());
-  const [shopSearch, setShopSearch] = useState('');
   const [batchStatus, setBatchStatus] = useState('');
   const [savingBatch, setSavingBatch] = useState(false);
   const [openAddShop, setOpenAddShop] = useState(false);
@@ -204,16 +205,17 @@ export default function BrandDetail() {
     queryFn: () => tasksApi.list({ brandId: id, limit: 100 }).then(r => r.data as Paginated<Task>),
   });
 
-  const shops = shopsResult?.data ?? [];
+  const shops = useMemo(() => shopsResult?.data ?? [], [shopsResult?.data]);
   const tasks = tasksResult?.data ?? [];
+  const normalizedShopSearch = normalizeShopSearch(shopSearch);
   const visibleShops = useMemo(() => {
-    const terms = normalizeShopSearch(shopSearch).split(/\s+/).filter(Boolean);
-    if (terms.length === 0) return shops;
+    if (!normalizedShopSearch) return shops;
+    const terms = normalizedShopSearch.split(/\s+/);
     return shops.filter(shop => {
       const searchable = normalizeShopSearch([shop.shopId, shop.appShopId, shop.name, shop.city].join(' '));
       return terms.every(term => searchable.includes(term));
     });
-  }, [shops, shopSearch]);
+  }, [shops, normalizedShopSearch]);
 
   const { data: menuResult, isLoading: loadingMenu } = useQuery<Paginated<BrandItem> & { shopsWithMenu: number; lastSyncedAt?: string }>({
     queryKey: ['brand-menu', id, menuPage, menuSearch],
@@ -253,13 +255,6 @@ export default function BrandDetail() {
     enabled: openChangeOp,
   });
   const bpos = bposResult?.data ?? [];
-
-  const { data: appsResult } = useQuery<Paginated<Application>>({
-    queryKey: ['applications', { country: brand?.country, limit: 100 }],
-    queryFn: () => applicationsApi.list({ country: brand?.country, limit: 100 }).then(r => r.data as Paginated<Application>),
-    enabled: !!brand?.country && openChangeApp,
-  });
-  const availableApps = appsResult?.data ?? [];
 
   const { data: bizCategories = [] } = useQuery<AppConfigOption[]>({
     queryKey: ['app-config', 'biz_category'],
@@ -437,16 +432,6 @@ export default function BrandDetail() {
     } finally { setSavingShop(false); }
   };
 
-  const handleChangeApp = async () => {
-    setSavingApp(true);
-    try {
-      await brandsApi.update(id!, { applicationId: selectedAppId || null });
-      await refetchBrand();
-      qc.invalidateQueries({ queryKey: ['brands'] });
-      setOpenChangeApp(false);
-    } finally { setSavingApp(false); }
-  };
-
   const openMenuCategoryEditor = () => {
     setMenuCategoryText(menuCategories.map(category => `${category.categoryId} | ${category.name}`).join('\n'));
     setMenuCategoryError('');
@@ -520,11 +505,11 @@ export default function BrandDetail() {
               {brand.application?.appName ?? <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>{t('pages.brandDetail.appNone')}</span>}
             </div>
             {brand.application && <div className="s-meta td-mono">{brand.application.appId}</div>}
-            {isAdmin && (
+            {canLinkApplication && (
               <button
                 className="btn btn-ghost btn-sm"
                 style={{ marginTop: 6, fontSize: '0.72rem', padding: '2px 8px' }}
-                onClick={() => { setSelectedAppId(brand.application?.id ?? ''); setOpenChangeApp(true); }}
+                onClick={() => setOpenChangeApp(true)}
               >
                 {brand.application ? t('pages.brandDetail.change') : t('pages.brandDetail.link')}
               </button>
@@ -540,6 +525,14 @@ export default function BrandDetail() {
             <div className="s-value">{tasks.length}</div>
           </div>
         </div>
+
+        {canLinkApplication && <BrandApplicationPanel
+          key={brand.id}
+          brand={brand}
+          open={openChangeApp}
+          onClose={() => setOpenChangeApp(false)}
+          canFetch={hasPermission(account, 'integrations.auto_stores_fetch.execute')}
+        />}
 
         <div className="stat-grid" style={{ gridTemplateColumns: 'repeat(4, 1fr)', marginBottom: 24 }}>
           <div className="stat-card">
@@ -579,17 +572,19 @@ export default function BrandDetail() {
           <>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10, flexWrap: 'wrap' }}>
               <input
-                type="search"
                 className="form-input"
+                type="search"
                 aria-label={t('pages.brandDetail.searchShops')}
                 placeholder={t('pages.brandDetail.searchShops')}
                 value={shopSearch}
                 onChange={event => { setShopSearch(event.target.value); setSelectedShopIds(new Set()); }}
-                style={{ width: 'min(100%, 420px)', margin: 0 }}
+                style={{ flex: '1 1 300px', maxWidth: 420, margin: 0 }}
               />
-              {shopSearch.trim() && <span className="text-muted text-sm">
-                {t('pages.brandDetail.shopSearchCount').replace('{shown}', String(visibleShops.length)).replace('{total}', String(shops.length))}
-              </span>}
+              {normalizedShopSearch && (
+                <span className="text-muted text-sm">
+                  {t('pages.brandDetail.shopSearchCount').replace('{shown}', String(visibleShops.length)).replace('{total}', String(shops.length))}
+                </span>
+              )}
               {selectedShopIds.size > 0 && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 12px', background: 'var(--orange-muted)', borderRadius: 8, border: '1px solid rgba(255,105,0,0.2)' }}>
                   <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--orange-dark)' }}>
@@ -1148,39 +1143,6 @@ export default function BrandDetail() {
         </Modal>
       )}
 
-      {openChangeApp && (
-        <Modal
-          title={t('pages.brandDetail.modalLinkApp')}
-          onClose={() => setOpenChangeApp(false)}
-          footer={<>
-            <button className="btn btn-ghost" onClick={() => setOpenChangeApp(false)}>{t('common.cancel')}</button>
-            <button className="btn btn-primary" onClick={handleChangeApp} disabled={savingApp}>
-              {savingApp ? t('common.saving') : t('common.save')}
-            </button>
-          </>}
-        >
-          <p className="text-muted text-sm" style={{ marginBottom: 14 }}>
-            {t('pages.brandDetail.linkAppHint')
-              .replace('{flag}', COUNTRY_EMOJI[brand.country as Country] ?? '')
-              .replace('{country}', brand.country)}
-          </p>
-          <div className="form-group">
-            <label className="form-label">{t('pages.brandDetail.appLabel')}</label>
-            <select className="form-select" value={selectedAppId} onChange={e => setSelectedAppId(e.target.value)}>
-              <option value="">{t('pages.brandDetail.appNone')}</option>
-              {availableApps.map(a => (
-                <option key={a.id} value={a.id}>{a.appName} ({a.appId})</option>
-              ))}
-            </select>
-            {availableApps.length === 0 && (
-              <p className="form-hint">
-                {t('pages.brandDetail.noAppsYet').replace('{country}', brand.country)}{' '}
-                <a href="/applications">{t('pages.brandsList.createOneArrow')}</a>
-              </p>
-            )}
-          </div>
-        </Modal>
-      )}
     </>
   );
 }

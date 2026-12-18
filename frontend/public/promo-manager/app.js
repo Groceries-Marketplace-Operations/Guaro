@@ -2,13 +2,14 @@ const state={config:null,sessionId:null,promotions:[],selected:new Set(),preview
 const $=id=>document.getElementById(id);
 const DEFAULT_RULES_KEY='didi-promo-manager.default-rules.v1';
 const TASK_QUEUE_KEY='didi-promo-manager.task-queue.v1';
-const ui={view:'prepare',diagnosticsLoading:false,operations:new Map(),sftpSearchRequest:0};
+const ui={view:'prepare',diagnosticsLoading:false,operations:new Map(),sftpSearchRequest:0,automationList:0,automationVersion:0,sourceVersion:0,previewVersion:0};
 const views={
-  prepare:{title:'Promociones, bajo control.',description:'Carga un archivo, elige las tiendas y revisa el JSON antes de enviar.'},
-  automation:{title:'De tu SFTP a cada tienda.',description:'Prepara los archivos de una marca y revisa la operación completa en un solo lugar.'},
-  tracking:{title:'Cada envío, a la vista.',description:'Consulta tus Task IDs por tienda y distingue los resultados de las incidencias.'},
-  diagnostics:{title:'Detecta antes de enviar.',description:'Revisa la estructura y los valores de una muestra por marca, sin modificar archivos.'},
-  guide:{title:'Todo lo que necesitas saber.',description:'Plantilla, reglas y pasos para preparar y seguir tus promociones.'},
+  accounts:{title:'Cuentas y marcas',description:'Elige «Un solo archivo» para repetir promociones en varias tiendas o «Por tienda» para usar el archivo propio de cada una.'},
+  prepare:{title:'Un solo archivo',description:'Carga un archivo de tu equipo o del SFTP y elige las tiendas que recibirán las mismas promociones.'},
+  automation:{title:'Un archivo por tienda',description:'Cada tienda usa sus propias promociones. Primero puedes revisar la asignación sin hacer envíos.'},
+  tracking:{title:'Seguimiento de envíos',description:'Consulta el resultado de cada solicitud de DiDi por tienda y Task ID.'},
+  diagnostics:{title:'Diagnóstico de archivos',description:'Revisa la estructura y los valores de una muestra por marca, sin modificar archivos.'},
+  guide:{title:'Guía de promociones',description:'Plantilla, reglas y pasos para preparar y seguir tus promociones.'},
 };
 function initializeNavigation(){
   $('prepare').insertAdjacentElement('afterend',$('previewPanel'));
@@ -18,12 +19,13 @@ function initializeNavigation(){
 }
 function showCurrentView(){
   const anchor=location.hash.slice(1);
-  const view=anchor==='mainContent'?ui.view:anchor==='sftpAutomation'?'automation':anchor==='tracking'?'tracking':anchor==='diagnostics'?'diagnostics':anchor==='documentation'||anchor.startsWith('doc-')?'guide':'prepare';
+  const view=anchor==='mainContent'?ui.view:anchor==='sftpAutomation'?'automation':anchor==='tracking'?'tracking':anchor==='diagnostics'?'diagnostics':anchor==='documentation'||anchor.startsWith('doc-')?'guide':anchor==='prepare'?'prepare':'accounts';
+  if(ui.view!==view)clearNotice();
   ui.view=view;
   document.querySelectorAll('[data-view-panel]').forEach(panel=>panel.classList.toggle('view-inactive',panel.dataset.viewPanel!==view));
   document.querySelectorAll('[data-view-link]').forEach(link=>{if(link.dataset.viewLink===view)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');});
   $('viewTitle').textContent=views[view].title;$('viewDescription').textContent=views[view].description;
-  document.title=`${view==='prepare'?'Preparar envío':view==='automation'?'Operación SFTP':view==='tracking'?'Seguimiento':view==='diagnostics'?'Diagnóstico':'Guía'} · Promo Manager`;
+  document.title=views[view].title+' · Promo Manager';
   if(view==='diagnostics'&&state.config&&!state.diagnostics&&!ui.diagnosticsLoading)loadDiagnostics(false);
   requestAnimationFrame(()=>{
     const target=anchor.startsWith('doc-')?$(anchor):$('mainContent');
@@ -48,8 +50,8 @@ function renderActivity(){
 }
 function renderPreparationOverview(readiness){
   const destinations=state.destinationMode==='all'?(state.config?brandStores().length:0):state.selectedStores.size;
-  $('overviewSource').textContent=state.sessionId?$('fileStatus').textContent:currentSftpAccount()?'Marca lista · carga un archivo':'Selecciona una marca y carga un archivo';
-  $('overviewDestination').textContent=destinations?`${destinations.toLocaleString()} tienda${destinations===1?'':'s'}${state.destinationMode==='all'?' · marca completa':''}`:'Elige las tiendas que recibirán el envío';
+  $('overviewSource').textContent=state.sessionId?$('fileStatus').textContent:hasScope('prepare')?'Cuenta lista · carga un archivo':'Elige una cuenta y sus marcas';
+  $('overviewDestination').textContent=destinations?`${destinations.toLocaleString()} tienda${destinations===1?'':'s'}${state.destinationMode==='all'?' · '+scopeName():''}`:'Elige las tiendas que recibirán el envío';
   $('overviewSelection').textContent=state.selected.size?`${state.selected.size.toLocaleString()} promoción${state.selected.size===1?'':'es'} seleccionada${state.selected.size===1?'':'s'}`:'Selecciona promociones del catálogo';
   [$('overviewSource'),$('overviewDestination'),$('overviewSelection')].forEach((element,index)=>element.closest('.preparation-overview > div').classList.toggle('is-ready',[!!state.sessionId,destinations>0,state.selected.size>0][index]));
   $('previewReadiness').textContent=readiness;
@@ -60,9 +62,9 @@ async function api(path,options={}){
   if(operation){ui.operations.set(operationId,operation);renderActivity();}
   try{
   const token=localStorage.getItem('token');
-  if(!token)throw new Error('Inicia sesión como administrador en Tequila para continuar.');
+  if(!token)throw new Error('Inicia sesión en Tequila para continuar.');
   const response=await fetch(`/tequila/api/promo-manager${path.slice(4)}`,{headers:{'content-type':'application/json',Authorization:`Bearer ${token}`,...(options.headers||{})},...options});
-  const data=await response.json().catch(()=>({error:'Respuesta local inválida.'}));
+  const data=await response.json().catch(()=>({error:'Respuesta de Tequila inválida.'}));
   if(!response.ok||data.error){const error=new Error(data.error||`HTTP ${response.status}`);error.outputDirectory=data.outputDirectory||'';throw error;}
   return data;
   }finally{if(operation){ui.operations.delete(operationId);renderActivity();}}
@@ -118,68 +120,286 @@ async function loadDiagnostics(force=false){
   finally{ui.diagnosticsLoading=false;button.disabled=false;button.textContent='Ejecutar nuevamente';}
 }
 
+function searchKey(value){
+  return String(value??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+}
+function renderDirectory(){
+  const search=searchKey($('accountSearch').value);
+  const filter=$('accountFilters').querySelector('[aria-pressed=true]').dataset.kind;
+  const accounts=[...state.sftpAccounts].sort((a,b)=>
+    (b.brands?.length||0)-(a.brands?.length||0)||a.name.localeCompare(b.name,'es')
+  );
+  const matches=accounts.filter(account=>{
+    const brands=account.brands||[];
+    if(filter==='shared'&&!shared(account)||filter==='unlinked'&&brands.length)return false;
+    return !search||[account.name,...brands.flatMap(b=>[b.brandName,b.brandId])].some(v=>searchKey(v).includes(search));
+  });
+  $('accountTotal').textContent=matches.length+' de '+accounts.length+' cuentas';
+  $('accountRows').innerHTML=matches.map(account=>{
+    const brands=account.brands||[];
+    const canChoose=brands.length>0&&account.storeCount>0;
+    const count=brands.length===0?'Sin marca':brands.length===1?'1 marca':brands.length+' marcas';
+    const brandNames=brands.map(b=>'<li><span>'+escapeHtml(b.brandName)+'</span>'+
+      (shared(account)?'<small>'+Number(b.storeCount).toLocaleString()+' tiendas</small>':'')+'</li>').join('');
+    return `<tr data-account="${escapeHtml(account.id)}">
+      <th scope="row"><strong>${escapeHtml(account.name)}</strong><span class="directory-count ${shared(account)?'multiple':brands.length?'':'unassigned'}">${count}</span>
+      <a class="directory-admin" target="_top" href="/tequila/sftp-applications?q=${encodeURIComponent(account.name)}">Ver en Aplicaciones SFTP</a></th>
+      <td>${brands.length?'<ul>'+brandNames+'</ul>':'<span class="directory-empty">Falta vincular una marca a esta cuenta.</span>'}</td>
+      <td>${Number(account.storeCount).toLocaleString()}</td>
+      <td>${canChoose?'<div class="directory-actions"><button type="button" data-route="sftpAutomation">Por tienda</button><button type="button" data-route="prepare">Un solo archivo</button></div>':'<div class="directory-actions"><button type="button" data-route="browse">Consultar archivos</button></div><span class="directory-empty">Sin destinos para envío</span>'}</td>
+    </tr>`;
+  }).join('')||'<tr><td colspan="4" class="empty">No hay cuentas que coincidan con la búsqueda.</td></tr>';
+}
+function openAccount(id,route){
+  const automation=route==='sftpAutomation';
+  const browse=route==='browse';
+  const select=$(automation?'automationAccountSelect':'sftpAccountSelect');
+  if(select.value!==id){
+    const unsaved=automation?state.automationPreview&&!state.automationPreview.simulationOnly:state.sessionId;
+    if(unsaved&&!window.confirm('Cambiar de cuenta descartará la preparación anterior en esta sección. ¿Continuar?'))return;
+    select.value=id;
+    select.dispatchEvent(new Event('change'));
+  }
+  if(browse&&!isSftpSource())document.querySelector('#sourceMode [data-source="sftp"]').click();
+  location.hash=browse?'prepare':route;
+}
+$('accountSearch').addEventListener('input',renderDirectory);
+$('accountFilters').addEventListener('click',event=>{
+  const filter=event.target.closest('[data-kind]');if(!filter)return;
+  for(const button of $('accountFilters').querySelectorAll('button'))button.setAttribute('aria-pressed',String(button===filter));
+  renderDirectory();
+});
+$('accountRows').addEventListener('click',event=>{
+  const action=event.target.closest('button[data-route]');if(!action)return;
+  openAccount(action.closest('[data-account]').dataset.account,action.dataset.route);
+});
+function accountFor(view){
+  return view==='prepare'?currentSftpAccount():state.sftpAccounts.find(item=>item.id===$('automationAccountSelect').value);
+}
+function shared(account){return (account?.brands?.length||0)>1;}
+function selectedBrands(view){
+  const account=accountFor(view);
+  if(!shared(account))return [];
+  const checked=new Set([...$(view+'Brands').querySelectorAll('input:checked')].map(input=>input.value));
+  return account.brands.filter(brand=>checked.has(String(brand.brandId)));
+}
+function hasScope(view){
+  const account=accountFor(view);
+  return Boolean(account?.storeCount&&account.brands?.length)&&(!shared(account)||selectedBrands(view).some(brand=>brand.storeCount));
+}
+function canListSource(){
+  const account=currentSftpAccount();
+  return isSftpSource()&&Boolean(account)&&(!shared(account)||selectedBrands('prepare').length>0);
+}
+function brandScope(view){
+  return shared(accountFor(view))?{brandIds:selectedBrands(view).map(brand=>String(brand.brandId))}:{};
+}
+function brandQuery(view){
+  const ids=brandScope(view).brandIds;
+  return ids?'&brandIds='+encodeURIComponent(ids.join(',')):'';
+}
+function exclusions(counts){
+  if(!counts)return '';
+  const parts=[['unmatched','sin tienda'],['ambiguous','con varias coincidencias'],['outsideSelection','de otras marcas']]
+    .filter(([key])=>Number(counts[key])>0).map(([key,label])=>Number(counts[key]).toLocaleString()+' '+label);
+  return parts.length?' · Archivos omitidos: '+parts.join(', '):'';
+}
+function renderBrandFilter(view){
+  const account=accountFor(view),box=$(view+'Brands');
+  box.classList.toggle('hidden',!shared(account));box.replaceChildren();
+  if(!shared(account))return;
+  box.innerHTML='<header><strong>Marcas</strong><button type="button">Seleccionar todas</button></header>'+
+    '<div class="brand-choices" role="group" aria-label="Marcas de la cuenta">'+account.brands.map(brand=>
+      '<label><input type="checkbox" value="'+escapeHtml(brand.brandId)+'"><span>'+escapeHtml(brand.brandName)+'</span><small>'+Number(brand.storeCount).toLocaleString()+'</small></label>'
+    ).join('')+'</div><div role="status"></div>';
+  const toggle=box.querySelector('button');
+  const update=()=>{
+    const brands=selectedBrands(view),count=brands.reduce((sum,item)=>sum+Number(item.storeCount||0),0);
+    box.querySelector('[role=status]').textContent=brands.length?
+      brands.length+' de '+account.brands.length+' marcas · '+count.toLocaleString()+' tiendas':'Selecciona al menos una marca para continuar.';
+    toggle.textContent=brands.length===account.brands.length?'Limpiar':'Seleccionar todas';
+  };
+  const change=()=>{
+    update();clearNotice();
+    if(view==='automation')loadAutomationFiles();
+    else resetPreparationScope({keepLocal:!isSftpSource()});
+  };
+  box.onchange=change;
+  toggle.onclick=()=>{
+    const all=selectedBrands(view).length===account.brands.length;
+    box.querySelectorAll('input').forEach(input=>{input.checked=!all;});
+    change();
+  };
+  update();
+}
+function scopeName(){
+  const account=currentSftpAccount();
+  if(!shared(account))return account?.brandName||account?.name||'la cuenta';
+  if(state.sourceBrandId)return state.sourceBrandName;
+  const brands=selectedBrands('prepare');
+  return brands.length===1?brands[0].brandName:brands.length+' marcas';
+}
+function resetDestinationMode(){
+  state.destinationMode='selected';
+  document.querySelectorAll('#destinationMode button').forEach(button=>button.classList.toggle('active',button.dataset.mode==='selected'));
+}
+function resetPreparationScope({keepLocal=false,applyRule=false}={}){
+  clearTimeout(sftpSearchTimer);
+  ++ui.sftpSearchRequest;
+  state.sftpFiles=[];$('sftpSearch').value='';$('sftpFileSelect').innerHTML='<option value="">Elige una cuenta y sus marcas…</option>';
+  $('downloadSftpFile').disabled=true;$('loadSftpFile').disabled=true;
+  $('sftpStatus').textContent=hasScope('prepare')?'Sin consultar':'Selecciona una cuenta y sus marcas.';
+  if(!keepLocal)clearLoadedSource();
+  resetDestinationMode();syncSelectedBrand({applyRule});
+  if(canListSource())loadSftpFiles();
+}
+function simulating(){return $('simulationOnly').checked;}
+function resetAutomationMode(newAccount=false){
+  if(newAccount){
+    $('simulationOnly').checked=true;
+    $('automationFileMode').value='latest';
+    document.querySelectorAll('.automation-types input').forEach(input=>{input.checked=true;});
+  }
+  const test=simulating();
+  $('automationModeBadge').classList.toggle('simulating',test);
+  $('automationModeBadge').textContent=test?'Simulación · solo lectura':'Cambios reales · requieren confirmación';
+  $('automationIdField').classList.toggle('hidden',test);
+  $('automationOperations').classList.toggle('hidden',test);
+  for(const id of ['automationActivityId','automationStartDate','automationEndDate']){
+    $(id).value='';$(id).disabled=test;
+  }
+  $('automationSendApi').checked=false;$('automationSendApi').disabled=test;
+  $('automationUpdateDates').checked=false;$('automationUpdateDates').disabled=test;
+  $('automationWriteSftp').checked=false;$('automationWriteSftp').disabled=true;
+  $('automationConfirm').disabled=test;$('automationConfirmation').classList.toggle('hidden',test);
+  updateAutomationForm();
+}
 function automationTypes(){return [...document.querySelectorAll('.automation-types input:checked')].map(input=>Number(input.value));}
 function automationDateValue(id){const value=$(id).value.trim();if(!value)return '';const normalized=value.replace('T',' ');return /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(normalized)?`${normalized}:00`:normalized;}
-function invalidateAutomationPreview(){state.automationPreview=null;$('automationPreviewPanel').classList.add('hidden');$('automationConfirm').checked=false;$('automationExecuteButton').disabled=true;$('automationResult').classList.add('hidden');}
+function invalidateAutomationPreview(){++ui.automationVersion;state.automationPreview=null;$('automationPreviewPanel').classList.add('hidden');$('automationConfirm').checked=false;$('automationExecuteButton').disabled=true;$('automationResult').classList.add('hidden');}
 function updateAutomationForm({invalidate=true}={}){
   if(invalidate)invalidateAutomationPreview();
   const accountId=$('automationAccountSelect').value;const mode=$('automationFileMode').value;const send=$('automationSendApi').checked;const updateDates=$('automationUpdateDates').checked;
+  $('automationSteps').classList.toggle('hidden',!hasScope('automation'));
+  $('automationIdField').classList.toggle('hidden',!send||simulating());
+  $('automationActivityId').disabled=!send||simulating();
   $('automationSpecificFileField').classList.toggle('hidden',mode!=='specific');
   $('automationDateFields').classList.toggle('hidden',!updateDates);
   $('automationWriteSftp').disabled=!updateDates;if(!updateDates)$('automationWriteSftp').checked=false;
   const datesReady=!updateDates||Boolean(automationDateValue('automationStartDate')||automationDateValue('automationEndDate'));
   const idReady=!send||/^\d{1,64}$/.test($('automationActivityId').value.trim());
   const fileReady=mode!=='specific'||Boolean($('automationFileSelect').value);
-  const operationReady=send||$('automationWriteSftp').checked;
-  $('automationPreviewButton').disabled=!accountId||!automationTypes().length||!datesReady||!idReady||!fileReady||!operationReady;
+  const operationReady=simulating()||send||$('automationWriteSftp').checked;
+  if(!ui.preparingAutomation)$('automationPreviewButton').textContent=simulating()?'Simular operación':'Revisar cambios';
+  const hint=!hasScope('automation')?'Elige las marcas.':ui.loadingAutomation?'Consultando archivos…':mode==='latest'&&!ui.hasFiles?'No hay archivos recientes disponibles. Actualiza la lista.':!fileReady?'Elige un archivo de la lista.':!automationTypes().length?'Elige al menos un tipo de promoción.':!operationReady?'Marca qué quieres enviar o guardar.':!datesReady?'Indica la nueva vigencia.':!idReady?'Escribe el nuevo Activity ID para el envío.':'';
+  if(!ui.preparingAutomation&&!state.automationPreview)$('automationStatus').textContent=hint||(simulating()?'Se conservan los ID y las fechas originales.':'Revisa el resultado antes de confirmar.');
+  $('automationPreviewButton').disabled=!accountId||ui.preparingAutomation||Boolean(hint);
 }
 async function loadAutomationFiles(force=false){
-  const accountId=$('automationAccountSelect').value;if(!accountId){state.automationFiles=[];$('automationFileSelect').innerHTML='<option value="">Selecciona una cuenta…</option>';updateAutomationForm();return;}
-  $('automationRefreshFiles').disabled=true;$('automationStatus').textContent='Consultando archivos de la cuenta…';
+  const accountId=$('automationAccountSelect').value,request=++ui.automationList;
+  const account=accountFor('automation');
+  $('automationAccountSummary').textContent=!account?'Selecciona una cuenta para ver las marcas vinculadas.':shared(account)?
+    account.brands.length+' marcas vinculadas · '+account.storeCount+' tiendas en el catálogo':
+    (account.brands?.[0]?.brandName||'Sin marca vinculada')+' · '+account.storeCount+' tiendas en el catálogo';
+  ui.hasFiles=false;
+  $('fileCoverage').textContent='';
+  state.automationFiles=[];$('automationFileSelect').innerHTML='<option value="">Selecciona una cuenta y sus marcas…</option>';
+  ui.loadingAutomation=hasScope('automation');
+  $('automationRefreshFiles').disabled=true;updateAutomationForm();
+  if(!ui.loadingAutomation){$('automationStatus').textContent=accountId?'Selecciona al menos una marca.':'Selecciona una cuenta SFTP.';return;}
+  $('automationStatus').textContent='Consultando archivos de la cuenta…';
   try{
-    const result=await api(`/api/sftp-files?accountId=${encodeURIComponent(accountId)}&limit=1000${force?'&refresh=1':''}`);
+    const result=await api(`/api/sftp-files?accountId=${encodeURIComponent(accountId)}${brandQuery('automation')}&limit=1000${force?'&refresh=1':''}`);
+    if(request!==ui.automationList)return;
     state.automationFiles=result.files||[];
-    $('automationFileSelect').innerHTML=state.automationFiles.length?'<option value="">Selecciona un archivo…</option>'+state.automationFiles.map(file=>`<option value="${escapeHtml(file.name)}">${escapeHtml(file.sourceShopId||'Sin tienda')} · ${escapeHtml(file.modifiedAt||file.fileTimestamp||'sin fecha')} · ${escapeHtml(formatBytes(file.size))}</option>`).join(''):'<option value="">No hay archivos cargables</option>';
-    $('automationStatus').textContent=`${state.automationFiles.length.toLocaleString()} archivos mostrados de ${Number(result.total||0).toLocaleString()}. En modo reciente se usará uno por tienda.`;
-  }catch(error){state.automationFiles=[];$('automationFileSelect').innerHTML='<option value="">No disponible</option>';$('automationStatus').textContent='No fue posible consultar el SFTP';notice(error.message,'error');}
-  finally{$('automationRefreshFiles').disabled=false;updateAutomationForm();}
+    $('automationFileSelect').innerHTML=state.automationFiles.length?'<option value="">Selecciona un archivo…</option>'+state.automationFiles.map(file=>{
+      const label=[file.brandName,file.sourceShopId||'Sin tienda',file.modifiedAt||file.fileTimestamp||'sin fecha',formatBytes(file.size),file.name].filter(Boolean).join(' · ');
+      return `<option value="${escapeHtml(file.name)}" ${file.loadable?'':'disabled'}>${escapeHtml(label)}${file.loadable?'':' · No disponible'}</option>`;
+    }).join(''):'<option value="">No hay archivos cargables</option>';
+    const stats=result.summary;
+    ui.hasFiles=Boolean(stats?stats.latestLoadable:state.automationFiles.some(file=>file.loadable));
+    const limit=state.automationFiles.length<result.total?' La lista individual muestra los primeros '+state.automationFiles.length+'.':'';
+    const unavailable=stats?.latestUnavailable?' · '+stats.latestUnavailable+' archivos recientes no utilizables':'';
+    $('fileCoverage').textContent=stats
+      ?stats.matchedFiles+' archivos de las marcas elegidas · '+stats.latestStores+' tiendas con archivo'+unavailable+exclusions(result.excluded)+limit
+      :result.total+' archivos de las marcas elegidas'+exclusions(result.excluded)+limit;
+  }catch(error){
+    if(request!==ui.automationList)return;
+    $('automationFileSelect').innerHTML='<option value="">No disponible</option>';$('fileCoverage').textContent='No se pudo consultar el SFTP. Vuelve a intentarlo.';notice(error.message,'error');
+  }finally{
+    if(request===ui.automationList){ui.loadingAutomation=false;$('automationRefreshFiles').disabled=false;updateAutomationForm({invalidate:false});}
+  }
 }
 function automationStatusLabel(status){return ({ready:'Lista',blocked:'Bloqueada',skipped:'Omitida'})[status]||status;}
 function renderAutomationPreview(preview){
+  const test=simulating()||preview.simulationOnly===true;
+  $('automationConfirmation').classList.toggle('hidden',test);
+  $('automationConfirm').disabled=test||!preview.executable;
   state.automationPreview=preview;const summary=preview.summary||{};const totals=preview.totals||{};
-  $('automationPreviewSummary').textContent=`${Number(summary.readyFiles||0).toLocaleString()} archivos listos de ${Number(summary.selectedFiles||0).toLocaleString()} · ${Number(totals.requests||0).toLocaleString()} solicitud${Number(totals.requests)===1?'':'es'} · ${Number(totals.items||0).toLocaleString()} productos`;
-  $('automationAudit').textContent=preview.auditDirectory?`Auditoría preparada en: ${preview.auditDirectory}`:'';
-  $('automationSummaryCards').innerHTML=`<span><strong>${Number(summary.storesToSend||0).toLocaleString()}</strong> tiendas por enviar</span><span><strong>${Number(summary.filesToEdit||0).toLocaleString()}</strong> archivos por editar</span><span><strong>${Number(summary.blockedFiles||0).toLocaleString()}</strong> bloqueados</span><span><strong>${Number(summary.skippedFiles||0).toLocaleString()}</strong> sin el tipo elegido</span>`;
+  $('automationPreviewSummary').textContent=`${Number(summary.readyFiles||0).toLocaleString()} de ${Number(summary.selectedFiles||0).toLocaleString()} archivos ${test?'con promociones':'listos'} · ${Number(totals.promotions||0).toLocaleString()} promociones · ${Number(totals.items||0).toLocaleString()} productos`;
+  $('automationPreviewSummary').textContent+=exclusions(preview.excluded);
+  $('automationAudit').textContent=test?'La simulación usa los ID originales. Al preparar un envío, se agruparán las promociones y se validará el nuevo ID por tienda.':operationSummary(preview);
+  $('automationExecuteButton').textContent=test?'Simulación':operationSummary(preview);
+  const scopeCard=test
+    ?`<span><strong>${Number(totals.stores||0).toLocaleString()}</strong> tiendas simuladas</span><span>Sin envíos ni cambios</span>`
+    :`<span><strong>${Number(summary.storesToSend||0).toLocaleString()}</strong> tiendas por enviar</span><span><strong>${Number(summary.filesToEdit||0).toLocaleString()}</strong> archivos por editar</span>`;
+  $('automationSummaryCards').innerHTML=`${scopeCard}<span><strong>${Number(summary.blockedFiles||0).toLocaleString()}</strong> bloqueados</span><span><strong>${Number(summary.skippedFiles||0).toLocaleString()}</strong> omitidos</span>`;
   const files=preview.files||[];
+  const brands=selectedBrands('automation');
+  $('brandResults').classList.toggle('hidden',brands.length===0);
+  $('brandResultsBody').innerHTML=brands.map(brand=>{
+    const rows=files.filter(file=>file.brandId===brand.brandId);
+    const count=status=>rows.filter(file=>file.status===status).length;
+    const promos=rows.reduce((sum,file)=>sum+Number(file.promotions||0),0);
+    return `<tr><th scope="row">${escapeHtml(brand.brandName)}</th><td>${rows.length}</td><td>${count('ready')}</td><td>${count('skipped')}</td><td>${count('blocked')}</td><td>${promos.toLocaleString()}</td></tr>`;
+  }).join('');
   $('automationFileTable').innerHTML=files.length?files.map(file=>{
     const store=file.store?`${file.store.name} · ${file.store.appShopId}`:file.sourceShopId||'Sin tienda vinculada';
     const types=(file.types||[]).map(type=>`Tipo ${type.type} · ${type.name}: ${Number(type.promotions||0).toLocaleString()} promos / ${Number(type.items||0).toLocaleString()} productos`).join('<br>')||'Sin promociones seleccionadas';
-    const rules=file.rules?[file.rules.zeroPercentItemsOmitted&&`${file.rules.zeroPercentItemsOmitted} de 0% omitidos`,file.rules.unsupportedPercentItemsOmitted&&`${file.rules.unsupportedPercentItemsOmitted} fuera de rango omitidos`,file.rules.duplicateRowsCollapsed&&`${file.rules.duplicateRowsCollapsed} duplicados idénticos consolidados`,file.changedRows&&`${file.changedRows} filas con nueva vigencia`].filter(Boolean).join(' · ')||'Sin ajustes automáticos':'—';
+    const rules=file.rules?[Number(file.rules.normalizedDates)>0&&`${Number(file.rules.normalizedDates).toLocaleString()} fechas normalizadas`,file.rules.zeroPercentItemsOmitted&&`${file.rules.zeroPercentItemsOmitted} de 0% omitidos`,file.rules.unsupportedPercentItemsOmitted&&`${file.rules.unsupportedPercentItemsOmitted} fuera de rango omitidos`,file.rules.duplicateRowsCollapsed&&`${file.rules.duplicateRowsCollapsed} duplicados idénticos consolidados`,file.changedRows&&`${file.changedRows} filas con nueva vigencia`].filter(Boolean).join(' · ')||'Sin ajustes automáticos':'—';
     const mappings=(file.activityIdMappings||[]).map(item=>`${item.originalId} → ${item.sentId}`).join(' · ')||'—';
-    return `<tr><td><strong>${escapeHtml(store)}</strong><small>${escapeHtml(file.fileName)}</small></td><td>${types}</td><td>${escapeHtml(rules)}</td><td>${escapeHtml(mappings)}</td><td><span class="automation-file-status ${escapeHtml(file.status)}">${escapeHtml(automationStatusLabel(file.status))}</span>${file.message?`<small>${escapeHtml(file.message)}</small>`:''}</td></tr>`;
+    return `<tr><td>${file.brandName?`<small>${escapeHtml(file.brandName)}</small>`:''}<strong>${escapeHtml(store)}</strong><small>${escapeHtml(file.fileName)}</small></td><td>${types}</td><td>${escapeHtml(rules)}</td><td>${escapeHtml(mappings)}</td><td><span class="automation-file-status ${escapeHtml(file.status)}">${escapeHtml(automationStatusLabel(file.status))}</span>${file.message?`<small>${escapeHtml(file.message)}</small>`:''}</td></tr>`;
   }).join(''):'<tr><td colspan="5" class="empty">No se prepararon archivos.</td></tr>';
   $('automationJsonPreview').textContent=JSON.stringify(preview.samplePayloads||[],null,2);
   $('automationConfirm').checked=false;$('automationExecuteButton').disabled=true;$('automationResult').classList.add('hidden');$('automationPreviewPanel').classList.remove('hidden');
   $('automationPreviewPanel').scrollIntoView({behavior:'smooth',block:'start'});
 }
 async function prepareAutomationPreview(){
-  clearNotice();invalidateAutomationPreview();$('automationPreviewButton').disabled=true;$('automationPreviewButton').textContent='Preparando archivos…';$('automationStatus').textContent='Descargando y validando. En cuentas grandes puede tardar varios minutos…';
+  if(!hasScope('automation')||ui.preparingAutomation)return;
+  clearNotice();invalidateAutomationPreview();const version=ui.automationVersion;ui.preparingAutomation=true;$('automationPreviewButton').disabled=true;$('automationPreviewButton').textContent='Preparando archivos…';$('automationStatus').textContent='Descargando y validando. En cuentas grandes puede tardar varios minutos…';
   try{
+    const test=simulating();
     const body={
-      accountId:$('automationAccountSelect').value,fileMode:$('automationFileMode').value,fileName:$('automationFileSelect').value,
-      types:automationTypes(),newActivityId:$('automationActivityId').value.trim(),
-      updateDates:$('automationUpdateDates').checked,startDate:automationDateValue('automationStartDate'),endDate:automationDateValue('automationEndDate'),
-      writeSftp:$('automationWriteSftp').checked,sendApi:$('automationSendApi').checked,
+      accountId:$('automationAccountSelect').value,...brandScope('automation'),fileMode:$('automationFileMode').value,fileName:$('automationFileSelect').value,
+      types:automationTypes(),
+      ...(test?{simulationOnly:true,writeSftp:false,sendApi:false,updateDates:false}:{
+        newActivityId:$('automationActivityId').value.trim(),updateDates:$('automationUpdateDates').checked,
+        startDate:automationDateValue('automationStartDate'),endDate:automationDateValue('automationEndDate'),
+        writeSftp:$('automationWriteSftp').checked,sendApi:$('automationSendApi').checked,
+      }),
     };
-    const preview=await api('/api/sftp-automation/preview',{method:'POST',body:JSON.stringify(body)});renderAutomationPreview(preview);
+    const preview=await api('/api/sftp-automation/preview',{method:'POST',body:JSON.stringify(body)});if(version!==ui.automationVersion)return;
+    if(test&&(preview.simulationOnly!==true||preview.executable!==false))throw new Error('El servicio no confirmó el modo de simulación. No se puede ejecutar esta operación.');
+    renderAutomationPreview(preview);
+    if(preview.simulationOnly){
+      $('automationStatus').textContent=`Simulación terminada · ${Number(preview.totals?.stores||0).toLocaleString()} tiendas simuladas · ${Number(preview.summary.blockedFiles||0)} archivos bloqueados.`;
+      notice('Simulación terminada. Se conservaron los IDs y las vigencias originales. No se enviaron promociones ni se modificó el SFTP.');
+      return;
+    }
     $('automationStatus').textContent=`Preparación completa: ${preview.summary.readyFiles} listos, ${preview.summary.blockedFiles} bloqueados y ${preview.summary.skippedFiles} omitidos.`;
     notice('La vista previa masiva está lista. Todavía no se modificó el SFTP ni se llamó a la API.');
-  }catch(error){$('automationStatus').textContent='La preparación no terminó';notice(error.message,'error');}
-  finally{$('automationPreviewButton').textContent='Preparar vista previa masiva';updateAutomationForm({invalidate:false});}
+  }catch(error){if(version!==ui.automationVersion)return;$('automationStatus').textContent='La preparación no terminó';notice(error.message,'error');}
+  finally{ui.preparingAutomation=false;$('automationPreviewButton').textContent='Preparar vista previa masiva';updateAutomationForm({invalidate:false});}
+}
+function operationSummary(preview){
+  const {filesToEdit,storesToSend}=preview.summary;
+  return [filesToEdit&&('Actualizar '+filesToEdit+' archivo'+(filesToEdit===1?'':'s')+' en SFTP'),
+    storesToSend&&('Enviar a '+storesToSend+' tienda'+(storesToSend===1?'':'s')+' en DiDi')].filter(Boolean).join(' · ')||'Sin cambios para aplicar';
 }
 async function executeAutomation(){
-  if(!state.automationPreview)return;const operations=state.automationPreview.selection.operations;const action=[operations.writeSftp&&'editar los archivos SFTP',operations.sendApi&&'enviar promociones a producción'].filter(Boolean).join(' y ');
-  if(!window.confirm(`Se procederá a ${action}. ¿Continuar con la vista previa confirmada?`))return;
+  if(simulating()||state.automationPreview?.simulationOnly||!state.automationPreview?.executable||!$('automationConfirm').checked||$('automationExecuteButton').disabled)return;
+  const preview=state.automationPreview;
+  if(!window.confirm([preview.selection.accountName,operationSummary(preview),'¿Confirmas estos cambios en producción?'].join('\n')))return;
   clearNotice();$('automationExecuteButton').disabled=true;$('automationExecuteButton').textContent='Ejecutando…';$('automationStatus').textContent='Operación en curso. No cierres esta página…';
   try{
     const result=await api('/api/sftp-automation/execute',{method:'POST',body:JSON.stringify({previewId:state.automationPreview.previewId,confirmed:true})});
@@ -196,42 +416,57 @@ function storeLabel(store){
   return `${store.name}${details?` · ${details}`:''}${store.tokenConfigured?' · token en .env':''}`;
 }
 function currentSftpAccount(){return state.sftpAccounts.find(account=>account.id===state.sftpAccountId)||null;}
-function brandStores(){return state.config.stores.filter(store=>store.sftpAccountId===state.sftpAccountId);}
+function destinationScope(){
+  return state.sourceBrandId?{brandIds:[state.sourceBrandId]}:brandScope('prepare');
+}
+function brandStores(){
+  const {brandIds}=destinationScope();
+  return (state.config?.stores||[]).filter(store=>store.sftpAccountId===state.sftpAccountId&&(!brandIds||brandIds.includes(String(store.brandId))));
+}
 function isSftpSource(){return document.querySelector('#sourceMode [data-source="sftp"]')?.classList.contains('active')===true;}
 function clearLoadedSource(message='Ningún archivo cargado'){
+  ++ui.sourceVersion;state.sourceBrandId='';state.sourceBrandName='';$('sourceRestriction').classList.add('hidden');
   state.sessionId=null;state.promotions=[];state.selected.clear();state.activityActions.clear();state.preview=null;state.itemIdReplacements.clear();state.duplicateItemConflicts=[];state.duplicateItemChoices.clear();state.zeroDiscountItems=[];state.zeroDiscountPolicy='';state.unsupportedPercentageItems=[];state.unsupportedPercentagePolicy='';
   $('fileInput').value='';$('fileStatus').textContent=message;$('stats').innerHTML='<span>0 promociones</span><span>0 productos</span>';
   $('previewPanel').classList.add('hidden');renderTable();updateSelection();
 }
 function updateSourceAvailability(){
-  const enabled=Boolean(currentSftpAccount());
+  const enabled=hasScope('prepare');
   $('fileInput').disabled=!enabled;$('dropzone').classList.toggle('disabled',!enabled);$('dropzone').setAttribute('aria-disabled',String(!enabled));
-  $('sftpSearch').disabled=!enabled;$('sftpFileSelect').disabled=!enabled;$('refreshSftp').disabled=!enabled;
-  $('downloadSftpFile').disabled=!enabled||!$('sftpFileSelect').value;
-  if(!enabled){$('loadSftpFile').disabled=true;if(!state.sessionId)$('fileStatus').textContent='Selecciona una marca antes de cargar el archivo';}
+  const browse=canListSource();
+  $('sftpSearch').disabled=!browse;$('sftpFileSelect').disabled=!browse;$('refreshSftp').disabled=!browse;
+  $('downloadSftpFile').disabled=!browse||!$('sftpFileSelect').value;
+  if(!enabled){$('loadSftpFile').disabled=true;if(!state.sessionId)$('fileStatus').textContent='Selecciona una cuenta y sus marcas';}
 }
 function visibleStores(){
   const query=$('storeSearch').value.trim().toLocaleLowerCase('es');
   const city=$('storeCityFilter').value;
-  return brandStores().filter(store=>(!city||store.city===city)&&(!query||[store.name,store.city,store.shopId,store.appShopId].some(value=>String(value||'').toLocaleLowerCase('es').includes(query))));
+  return brandStores().filter(store=>(!city||store.city===city)&&(!query||[store.name,store.city,store.shopId,store.appShopId,store.brandName].some(value=>String(value||'').toLocaleLowerCase('es').includes(query))));
 }
 function renderStores(){
   const stores=visibleStores();
   $('storePicker').innerHTML=stores.length
-    ?stores.map(store=>`<label class="store-choice"><input type="checkbox" value="${escapeHtml(store.id)}" ${state.selectedStores.has(store.id)?'checked':''}><span><strong>${escapeHtml(store.name)}</strong><small>${store.city?`<span class="city-label">${escapeHtml(store.city)}</span> · `:''}App Shop ID ${escapeHtml(store.appShopId)} · Shop ID ${escapeHtml(store.shopId)}</small></span></label>`).join('')
-    :`<div class="empty">${currentSftpAccount()?'Esta marca no tiene tiendas coincidentes o asociadas.':'Selecciona una marca para ver sus tiendas.'}</div>`;
+    ?stores.map(store=>`<label class="store-choice"><input type="checkbox" value="${escapeHtml(store.id)}" ${state.selectedStores.has(store.id)?'checked':''}><span><strong>${escapeHtml(store.name)}</strong><small>${shared(currentSftpAccount())?escapeHtml(store.brandName)+' · ':''}${store.city?`<span class="city-label">${escapeHtml(store.city)}</span> · `:''}App Shop ID ${escapeHtml(store.appShopId)} · Shop ID ${escapeHtml(store.shopId)}</small></span></label>`).join('')
+    :`<div class="empty">${hasScope('prepare')?'No hay tiendas coincidentes.':'Elige una cuenta y sus marcas para ver las tiendas.'}</div>`;
   document.querySelectorAll('#storePicker input').forEach(input=>input.addEventListener('change',()=>{input.checked?state.selectedStores.add(input.value):state.selectedStores.delete(input.value);updateDestination();}));
   updateDestination();
 }
 function updateDestination(){
   const all=state.destinationMode==='all';
-  const account=currentSftpAccount();const stores=brandStores();const brandName=account?.brandName||account?.name||'la marca';
+  const stores=brandStores();const brandName=scopeName();
   $('selectedDestinationControls').classList.toggle('hidden',all);
   $('allDestinationSummary').classList.toggle('hidden',!all);
-  $('destinationCount').textContent=`${state.selectedStores.size.toLocaleString()} seleccionada${state.selectedStores.size===1?'':'s'}`;
-  $('allStoreCount').textContent=`Marca completa: ${brandName} · ${stores.length.toLocaleString()} tiendas`;
-  $('authTokenField').classList.toggle('hidden',all||state.selectedStores.size!==1);
-  if(all||state.selectedStores.size!==1)$('authToken').value='';
+  const visible=visibleStores();
+  const outside=state.selectedStores.size-visible.filter(store=>state.selectedStores.has(store.id)).length;
+  $('destinationCount').textContent=state.selectedStores.size.toLocaleString()+' seleccionadas'+(outside?' · '+outside+' fuera del filtro':'');
+  $('selectVisibleStores').textContent='Añadir visibles ('+visible.length.toLocaleString()+')';
+  $('selectVisibleStores').disabled=!visible.length;
+  $('allDestinations').textContent='Todas ('+stores.length.toLocaleString()+')';
+  $('allDestinations').disabled=!stores.length;
+  $('allStoreCount').textContent=`${brandName} · ${stores.length.toLocaleString()} tiendas`;
+  const automatic=shared(currentSftpAccount())||all||state.selectedStores.size!==1;
+  $('authTokenField').classList.toggle('hidden',automatic);$('authToken').disabled=automatic;
+  if(automatic)$('authToken').value='';
   updateSelection();
 }
 
@@ -391,8 +626,8 @@ function cityOptions(stores=state.config.stores){
 }
 
 function syncSelectedBrand({applyRule=true}={}){
-  const account=currentSftpAccount();const stores=brandStores();const brandName=account?.brandName||account?.name||'la marca';
-  state.selectedStores.clear();state.preview=null;$('previewPanel').classList.add('hidden');
+  const account=currentSftpAccount();const stores=brandStores();const brandName=scopeName();
+  state.selectedStores.clear();$('authToken').value='';state.preview=null;$('previewPanel').classList.add('hidden');
   $('storeSearch').value='';$('storeCityFilter').innerHTML=cityOptions(stores);
   $('storeSearchLabel').textContent=`Buscar tienda · ${brandName}`;
   $('storePicker').setAttribute('aria-label',`Tiendas de ${brandName}`);
@@ -469,10 +704,16 @@ async function initialize(){
     state.config=await api('/api/config');
     state.sftpAccounts=Array.isArray(state.config.sftpAccounts)?state.config.sftpAccounts:[];
     state.sftpAccountId='';
+    renderDirectory();
     const accountOptions=state.sftpAccounts.length
-      ?'<option value="">Selecciona una marca…</option>'+state.sftpAccounts.map(account=>{const brand=account.brandName&&account.brandName!==account.name?`${account.brandName} · `:'';return `<option value="${escapeHtml(account.id)}">${escapeHtml(brand+account.name)} · ${Number(account.storeCount||0).toLocaleString()} tiendas${account.filePattern?` · ${escapeHtml(account.filePattern)}`:''}</option>`;}).join('')
+      ?'<option value="">Selecciona una cuenta…</option>'+state.sftpAccounts.map(account=>{
+        const brands=shared(account)?account.brands.length+' marcas':account.brands?.[0]?.brandName||'Sin marca vinculada';
+        const label=[account.name,brands,Number(account.storeCount||0).toLocaleString()+' tiendas'].filter(Boolean).join(' · ');
+        return `<option value="${escapeHtml(account.id)}" ${!account.brands?.length||!account.storeCount?'disabled':''}>${escapeHtml(label)}</option>`;
+      }).join('')
       :'<option value="">Sin cuentas configuradas</option>';
     $('sftpAccountSelect').innerHTML=accountOptions;
+    for(const option of $('sftpAccountSelect').options)option.disabled=false;
     $('automationAccountSelect').innerHTML=accountOptions;
     $('sftpAccountSelect').value=state.sftpAccountId;
     renderDefaultRuleProfiles();
@@ -490,9 +731,9 @@ async function initialize(){
     const sftpButton=document.querySelector('[data-source="sftp"]');
     sftpButton.disabled=!state.config.sftpConfigured||!state.sftpAccounts.length;
     if(sftpButton.disabled)sftpButton.title='No hay cuentas SFTP de promociones disponibles';
-    $('automationPreviewButton').disabled=true;
+    $('automationPreviewButton').disabled=true;$('automationRefreshFiles').disabled=true;
     if(ui.view==='diagnostics')loadDiagnostics(false);
-  }catch(error){notice(error.message,'error');}
+  }catch(error){$('accountTotal').textContent='Catálogo no disponible';notice('No se pudo cargar el catálogo. '+error.message,'error');}
 }
 
 function applyLoadedFile(result,sourceLabel){
@@ -506,33 +747,37 @@ function applyLoadedFile(result,sourceLabel){
 }
 
 async function loadFile(file){
-  if(!currentSftpAccount()){$('fileInput').value='';notice('Selecciona la marca antes de cargar un archivo local.','error');return;}
-  clearNotice();$('fileStatus').textContent=`Leyendo ${file.name}…`;$('previewButton').disabled=true;
+  if(!hasScope('prepare')||isSftpSource()){$('fileInput').value='';notice('Selecciona la marca antes de cargar un archivo local.','error');return;}
+  clearNotice();clearLoadedSource();const version=ui.sourceVersion;$('fileStatus').textContent=`Leyendo ${file.name}…`;$('previewButton').disabled=true;
   try{
     const bytes=new Uint8Array(await file.arrayBuffer());let binary='';const chunk=0x8000;
     for(let i=0;i<bytes.length;i+=chunk)binary+=String.fromCharCode(...bytes.subarray(i,i+chunk));
     const result=await api('/api/files',{method:'POST',body:JSON.stringify({fileName:file.name,contentBase64:btoa(binary)})});
-    applyLoadedFile(result,'Archivo local validado');
-  }catch(error){$('fileStatus').textContent='No se pudo cargar el archivo';notice(error.message,'error');}
+    if(version===ui.sourceVersion)applyLoadedFile(result,'Archivo local validado');
+  }catch(error){if(version!==ui.sourceVersion)return;$('fileStatus').textContent='No se pudo cargar el archivo';notice(error.message,'error');}
 }
 
 async function loadSftpFiles(force=false){
   const requestId=++ui.sftpSearchRequest;const search=$('sftpSearch').value.trim();
   const account=state.sftpAccounts.find(candidate=>candidate.id===state.sftpAccountId);
-  if(!account){$('sftpStatus').textContent='Selecciona una marca / cuenta SFTP';return;}
+  if(!canListSource())return;
+  if(state.sessionId||ui.loadingFile){clearLoadedSource();resetDestinationMode();syncSelectedBrand({applyRule:false});}
+  $('sftpFileSelect').innerHTML='<option value="">Buscando archivos…</option>';
+  $('downloadSftpFile').disabled=true;$('loadSftpFile').disabled=true;state.sftpFiles=[];
   const isCurrent=()=>requestId===ui.sftpSearchRequest&&state.sftpAccountId===account.id&&$('sftpSearch').value.trim()===search;
   $('refreshSftp').disabled=true;$('sftpStatus').textContent=`Consultando ${account.name}…`;
   try{
     const query=encodeURIComponent(search);
     const accountId=encodeURIComponent(account.id);
-    const result=await api(`/api/sftp-files?accountId=${accountId}&q=${query}&limit=500${force?'&refresh=1':''}`);
+    const result=await api(`/api/sftp-files?accountId=${accountId}${brandQuery('prepare')}&q=${query}&limit=500${force?'&refresh=1':''}`);
     if(!isCurrent())return;
     state.sftpFiles=result.files;
     $('sftpFileSelect').innerHTML=result.files.length
-      ?result.files.map(file=>{const details=[file.sourceShopId,file.fileTimestamp||file.modifiedAt,formatBytes(file.size)].filter(Boolean).map(escapeHtml).join(' · ');return `<option value="${escapeHtml(file.name)}" ${file.loadable?'':'disabled'}>${details?`${details} · `:''}${escapeHtml(file.name)}</option>`;}).join('')
+      ?result.files.map(file=>{const details=[file.brandName,file.sourceShopId,file.fileTimestamp||file.modifiedAt,formatBytes(file.size)].filter(Boolean).map(escapeHtml).join(' · ');return `<option value="${escapeHtml(file.name)}" ${file.loadable?'':'disabled'}>${details?`${details} · `:''}${escapeHtml(file.name)}</option>`;}).join('')
       :'<option value="">Sin archivos coincidentes</option>';
-    $('sftpStatus').textContent=`${account.name} · ${result.files.length.toLocaleString()} mostrados de ${result.total.toLocaleString()} coincidencias`;
-    $('downloadSftpFile').disabled=!$('sftpFileSelect').value;$('loadSftpFile').disabled=!$('sftpFileSelect').value;
+    $('sftpStatus').textContent=`${account.name} · ${result.files.length.toLocaleString()} mostrados de ${result.total.toLocaleString()} coincidencias${exclusions(result.excluded)}`;
+    $('downloadSftpFile').disabled=!$('sftpFileSelect').value;$('loadSftpFile').disabled=!hasScope('prepare')||!$('sftpFileSelect').value;
+    if(!hasScope('prepare'))$('sftpStatus').textContent+=' · Solo consulta. La cuenta no tiene tiendas de destino.';
   }catch(error){if(!isCurrent())return;state.sftpFiles=[];$('sftpFileSelect').innerHTML='<option value="">No disponible</option>';$('downloadSftpFile').disabled=true;$('loadSftpFile').disabled=true;$('sftpStatus').textContent='No se pudo consultar';notice(error.message,'error');}
   finally{if(requestId===ui.sftpSearchRequest)$('refreshSftp').disabled=!currentSftpAccount();}
 }
@@ -540,7 +785,7 @@ async function loadSftpFiles(force=false){
 async function downloadSftpFile(accountId,fileName){
   const params=new URLSearchParams({accountId,fileName});
   const token=localStorage.getItem('token');
-  if(!token)throw new Error('Inicia sesión como administrador en Tequila para descargar.');
+  if(!token)throw new Error('Inicia sesión en Tequila para descargar.');
   const response=await fetch(`/tequila/api/promo-manager/sftp-files/download?${params}`,{headers:{Authorization:`Bearer ${token}`}});
   if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.error||`HTTP ${response.status}`);}
   const objectUrl=URL.createObjectURL(await response.blob());
@@ -570,12 +815,27 @@ async function downloadSelectedSftp(){
 async function loadSelectedSftp(){
   const fileName=$('sftpFileSelect').value;if(!fileName)return;
   const account=state.sftpAccounts.find(candidate=>candidate.id===state.sftpAccountId);if(!account)return;
-  clearNotice();$('loadSftpFile').disabled=true;$('loadSftpFile').textContent='Descargando…';
+  if(!hasScope('prepare')||!isSftpSource())return;
+  clearNotice();clearLoadedSource();const version=ui.sourceVersion;
+  ui.loadingFile=version;$('loadSftpFile').disabled=true;$('loadSftpFile').textContent='Descargando…';
   try{
-    const result=await api('/api/sftp-files/load',{method:'POST',body:JSON.stringify({fileName,accountId:account.id})});
-    applyLoadedFile(result,`Archivo ${account.name} validado`);$('sftpStatus').textContent=`${account.name} · cargado: ${result.fileName}`;
-  }catch(error){notice(error.message,'error');}
-  finally{$('loadSftpFile').textContent='Cargar archivo seleccionado';$('loadSftpFile').disabled=!currentSftpAccount()||!$('sftpFileSelect').value;}
+    const result=await api('/api/sftp-files/load',{method:'POST',body:JSON.stringify({fileName,accountId:account.id,...brandScope('prepare')})});
+    if(version!==ui.sourceVersion)return;
+    if(shared(account)){
+      const brand=selectedBrands('prepare').find(item=>String(item.brandId)===String(result.sourceBrandId));
+      const store=brandStores().find(item=>item.id===result.sourceStoreId&&String(item.brandId)===String(result.sourceBrandId));
+      if(!brand||!store)throw new Error('No se pudo identificar la tienda y la marca del archivo. Revisa la selección.');
+      state.sourceBrandId=String(brand.brandId);state.sourceBrandName=result.sourceBrandName||brand.brandName;
+      resetDestinationMode();syncSelectedBrand({applyRule:false});
+      state.selectedStores.add(store.id);renderStores();
+      $('sourceRestriction').textContent=`Este archivo solo se puede enviar a ${state.sourceBrandName}. Preseleccionamos ${store.name}. Si cambias las marcas, carga el archivo de nuevo.`;
+      $('sourceRestriction').classList.remove('hidden');
+    }
+    applyLoadedFile(result,`Archivo de ${state.sourceBrandName||account.name} validado`);$('sftpStatus').textContent=`${state.sourceBrandName||account.name} · cargado: ${result.fileName}`;
+  }catch(error){if(version===ui.sourceVersion)notice(error.message,'error');}
+  finally{
+    if(ui.loadingFile===version){ui.loadingFile=null;$('loadSftpFile').textContent='Cargar archivo seleccionado';$('loadSftpFile').disabled=!hasScope('prepare')||!$('sftpFileSelect').value;}
+  }
 }
 
 function activeTypes(){return [...document.querySelectorAll('.type-filters input:checked')].map(input=>Number(input.value));}
@@ -659,7 +919,11 @@ function renderDuplicateItems(){
   $('duplicateItemList').innerHTML=conflicts.map(conflict=>{const id=String(conflict.id);const selected=state.duplicateItemChoices.get(id);const options=conflict.candidates.map(candidate=>`<option value="${candidate.row}" ${selected===candidate.row?'selected':''}>Fila ${candidate.row} · ${escapeHtml(duplicateMechanic(candidate.item))} · ${escapeHtml(candidate.activityName)}</option>`).join('');return `<label class="duplicate-item-card"><strong>UPC ${escapeHtml(conflict.sku)}</strong><small>${escapeHtml(conflict.activityId)} · tienda ${escapeHtml(conflict.sourceShopId)}${required.has(id)?' · elección obligatoria':' · no seleccionada'}</small><select data-duplicate-conflict="${escapeHtml(id)}" aria-invalid="${required.has(id)&&!selected}"><option value="">Elige la fila que se conserva…</option>${options}</select></label>`;}).join('');
   document.querySelectorAll('[data-duplicate-conflict]').forEach(select=>select.addEventListener('change',()=>{const id=select.dataset.duplicateConflict;if(select.value)state.duplicateItemChoices.set(id,Number(select.value));else state.duplicateItemChoices.delete(id);state.preview=null;$('previewPanel').classList.add('hidden');updateSelection();}));
 }
-function updateSelection(){
+function updateSelection({keepPreview=false}={}){
+  if(!keepPreview){
+    ++ui.previewVersion;state.preview=null;$('previewPanel').classList.add('hidden');
+    $('confirmSend').checked=false;$('sendButton').disabled=true;
+  }
   $('selectionCount').textContent=`${state.selected.size} seleccionada${state.selected.size===1?'':'s'}`;
   $('clearSelection').disabled=!state.selected.size;
   const hasCreate=state.selected.size?[...state.selected].some(activityId=>promotionAction(activityId)===1):state.activityAction===1;
@@ -675,7 +939,7 @@ function updateSelection(){
   const zeroDiscountReady=requiredZeroDiscountItems().length===0||['omit','keep'].includes(state.zeroDiscountPolicy);
   const unsupportedPercentagesReady=requiredUnsupportedPercentageItems().length===0||state.unsupportedPercentagePolicy==='omit';
   $('manualId').toggleAttribute('aria-invalid',state.idMode==='manual'&&!manualReady);
-  $('previewButton').disabled=!state.sessionId||state.selected.size===0||!destinationReady||!manualReady||!duplicatesReady||!zeroDiscountReady||!unsupportedPercentagesReady;
+  $('previewButton').disabled=ui.preparingPreview||!state.sessionId||!hasScope('prepare')||state.selected.size===0||!destinationReady||!manualReady||!duplicatesReady||!zeroDiscountReady||!unsupportedPercentagesReady;
   renderPreparationOverview(!state.sessionId?'Carga un archivo para comenzar.':!destinationReady?'Elige al menos una tienda destino.':!state.selected.size?'Selecciona las promociones del catálogo.':!manualReady?'Completa el Activity ID en Ajustes de la promoción.':!duplicatesReady?'Resuelve los UPC repetidos para continuar.':!zeroDiscountReady?'Elige qué hacer con los descuentos de 0%.':!unsupportedPercentagesReady?'Revisa los porcentajes no admitidos.':'Todo listo. Revisa el JSON antes de enviar.');
   renderZeroDiscounts();
   renderUnsupportedPercentages();
@@ -695,10 +959,11 @@ function updateActivityAction(){
 }
 
 async function generatePreview(){
-  clearNotice();$('previewButton').disabled=true;$('previewButton').textContent='Generando…';
+  if(!hasScope('prepare')||ui.preparingPreview)return;
+  clearNotice();updateSelection();const version=ui.previewVersion;ui.preparingPreview=true;$('previewButton').disabled=true;$('previewButton').textContent='Generando…';
   try{
-    const body={sessionId:state.sessionId,sftpAccountId:state.sftpAccountId,destinationMode:state.destinationMode,storeIds:[...state.selectedStores],activityIds:[...state.selected],types:activeTypes(),activityAction:state.activityAction,activityActions:[...state.selected].map(activityId=>({activityId,action:promotionAction(activityId)})),appItemIdType:Number($('appItemIdType').value),idMode:state.idMode,newActivityId:$('manualId').value.trim(),groupSameTypeAndValidity:$('groupPromotions').checked,itemIdReplacements:[...state.itemIdReplacements].map(([originalId,sentId])=>({originalId,sentId})),duplicateItemSelections:[...state.duplicateItemChoices].map(([conflictId,row])=>({conflictId,row})),zeroDiscountPolicy:state.zeroDiscountPolicy||undefined,unsupportedPercentagePolicy:state.unsupportedPercentagePolicy||undefined};
-    const preview=await api('/api/preview',{method:'POST',body:JSON.stringify(body)});state.preview=preview;
+    const body={sessionId:state.sessionId,sftpAccountId:state.sftpAccountId,...destinationScope(),destinationMode:state.destinationMode,storeIds:[...state.selectedStores],activityIds:[...state.selected],types:activeTypes(),activityAction:state.activityAction,activityActions:[...state.selected].map(activityId=>({activityId,action:promotionAction(activityId)})),appItemIdType:Number($('appItemIdType').value),idMode:state.idMode,newActivityId:$('manualId').value.trim(),groupSameTypeAndValidity:$('groupPromotions').checked,itemIdReplacements:[...state.itemIdReplacements].map(([originalId,sentId])=>({originalId,sentId})),duplicateItemSelections:[...state.duplicateItemChoices].map(([conflictId,row])=>({conflictId,row})),zeroDiscountPolicy:state.zeroDiscountPolicy||undefined,unsupportedPercentagePolicy:state.unsupportedPercentagePolicy||undefined};
+    const preview=await api('/api/preview',{method:'POST',body:JSON.stringify(body)});if(version!==ui.previewVersion)return;state.preview=preview;
     const grouped=preview.selection.grouping?.groups||[];
     const groupingText=preview.totals.promotionsBeforeGrouping!==preview.totals.promotions?`${preview.totals.promotionsBeforeGrouping} → ${preview.totals.promotions} promociones agrupadas · `:'';
     const destinationText=preview.destinationCount===1?preview.stores[0].name:`${preview.destinationCount.toLocaleString()} tiendas`;
@@ -706,7 +971,7 @@ async function generatePreview(){
     const stopCount=Number(preview.totals.actions?.stop??(preview.selection.activityAction===2?preview.totals.promotions:0));
     const omittedUnsupported=Number(preview.selection.unsupportedPercentageResolution?.omittedItems||0);
     const actionText=`${createCount.toLocaleString()} por crear o actualizar · ${stopCount.toLocaleString()} por detener · ${groupingText}${preview.totals.items.toLocaleString()} productos${omittedUnsupported?` · ${omittedUnsupported.toLocaleString()} fuera de rango omitidos`:''}`;
-    $('previewSummary').textContent=`${actionText} · ${preview.totals.requests.toLocaleString()} solicitud${preview.totals.requests===1?'':'es'} · ${destinationText}`;
+    $('previewSummary').textContent=`${actionText} · ${preview.totals.requests.toLocaleString()} solicitud${preview.totals.requests===1?'':'es'} · ${destinationText}${shared(currentSftpAccount())?' · '+scopeName():''}`;
     $('previewAudit').textContent=preview.auditDirectory?`Auditoría guardada en: ${preview.auditDirectory}`:'';
     const replacements=preview.selection.activityIdReplacement?.mappings||[];
     const itemMappings=preview.selection.itemIdReplacement?.mappings||[];
@@ -719,16 +984,27 @@ async function generatePreview(){
     else if(preview.previewScope==='representative_destination')jsonView={nota:`Vista previa representativa: se prepararon ${preview.totals.requests} solicitudes independientes.`,destinos:preview.destinationCount,tienda_ejemplo:preview.batches[0]?.store,lotes:preview.batches.map(batch=>batch.payload)};
     else jsonView=preview.batches.map(batch=>({tienda:batch.store,lote:batch.batchNumber,payload:batch.payload}));
     $('jsonPreview').textContent=JSON.stringify(jsonView,null,2);
+    $('sendButton').textContent='Enviar a '+preview.destinationCount.toLocaleString()+' tienda'+(preview.destinationCount===1?'':'s');
     $('confirmSend').checked=false;$('sendButton').disabled=true;$('sendResult').classList.add('hidden');$('previewPanel').classList.remove('hidden');
     $('previewPanel').scrollIntoView({behavior:'smooth',block:'start'});
-  }catch(error){notice(error.message,'error');}finally{$('previewButton').textContent='Generar vista previa';updateSelection();}
+  }catch(error){if(version===ui.previewVersion)notice(error.message,'error');}finally{ui.preparingPreview=false;$('previewButton').textContent='Generar vista previa';updateSelection({keepPreview:true});}
 }
 
+function manualTokenFor(storeId){
+  if(!storeId||$('authToken').disabled||state.selectedStores.size!==1||!state.selectedStores.has(storeId))return {};
+  const store=state.config?.stores.find(item=>item.id===storeId);
+  const account=state.sftpAccounts.find(item=>item.id===store?.sftpAccountId);
+  if(!account||account!==currentSftpAccount()||shared(account))return {};
+  const token=$('authToken').value.trim();
+  return token?{authToken:token}:{};
+}
 async function sendPreview(){
-  if(!state.preview)return;clearNotice();const stop=state.preview.selection.activityAction===2;const ok=window.confirm(stop?'Se detendrán estas actividades en producción. ¿Continuar?':'Se enviará esta vista previa exacta a producción. ¿Continuar?');if(!ok)return;
+  if(!state.preview||!$('confirmSend').checked||$('sendButton').disabled)return;
+  clearNotice();
+  if(!window.confirm([currentSftpAccount()?.name,$('previewSummary').textContent,'¿Confirmas estos cambios en producción?'].join('\n')))return;
   $('sendButton').disabled=true;$('sendButton').textContent='Enviando…';
   try{
-    const result=await api('/api/send',{method:'POST',body:JSON.stringify({previewId:state.preview.previewId,authToken:$('authToken').value.trim()})});
+    const result=await api('/api/send',{method:'POST',body:JSON.stringify({previewId:state.preview.previewId,...manualTokenFor([...state.selectedStores][0])})});
     captureTaskEntries(result);const first=result.results?.[0]||{};const task=exactTaskId(first);
     const problems=(result.rejectedBatches||0)+(result.unknownBatches||0);const title=problems?'Envío completado con incidencias':'Solicitudes aceptadas por DiDi';
     const summary=`${result.acceptedBatches||0} aceptadas · ${result.rejectedBatches||0} rechazadas · ${result.unknownBatches||0} desconocidas`;
@@ -772,7 +1048,7 @@ async function queryAllTasks(){
   try{
     const job=await api('/api/query-tasks/jobs',{method:'POST',body:JSON.stringify({
       tasks:state.taskEntries.map(({storeId,taskId,batchNumber})=>({storeId,taskId,batchNumber})),
-      authToken:uniqueStores.size===1?$('authToken').value.trim():'',
+      ...(uniqueStores.size===1?manualTokenFor([...uniqueStores][0]):{}),
     })});
     state.taskQueryJobId=job.jobId;
     const result=await pollTaskQueryJob(job);
@@ -787,7 +1063,7 @@ async function queryAllTasks(){
 async function queryTask(){
   if(!state.taskStoreId){notice('Selecciona la tienda a la que pertenece el Task ID.','error');return;}
   clearNotice();$('queryButton').disabled=true;$('queryButton').textContent='Consultando…';
-  try{const result=await api('/api/query-task',{method:'POST',body:JSON.stringify({storeId:state.taskStoreId,taskId:$('taskIdInput').value.trim(),authToken:$('authToken').value.trim()})});$('queryResult').textContent=JSON.stringify(result,null,2);$('queryResult').classList.remove('hidden');}
+  try{const result=await api('/api/query-task',{method:'POST',body:JSON.stringify({storeId:state.taskStoreId,taskId:$('taskIdInput').value.trim(),...manualTokenFor(state.taskStoreId)})});$('queryResult').textContent=JSON.stringify(result,null,2);$('queryResult').classList.remove('hidden');}
   catch(error){notice(error.message,'error');}finally{$('queryButton').textContent='Consultar Task ID';updateTaskQueryState();}
 }
 
@@ -807,10 +1083,36 @@ $('defaultRuleProfile').addEventListener('change',event=>{state.defaultRuleId=ev
 $('saveDefaultRule').addEventListener('click',saveDefaultRule);$('resetDefaultRule').addEventListener('click',resetDefaultRule);
 $('activityActionMode').addEventListener('click',event=>{const button=event.target.closest('[data-action]');if(!button)return;state.activityAction=Number(button.dataset.action);updateActivityAction();updateDefaultRuleSummary(true);});
 $('appItemIdType').addEventListener('change',()=>{state.preview=null;$('previewPanel').classList.add('hidden');updateSelection();updateDefaultRuleSummary(true);});
-document.querySelectorAll('#sourceMode button').forEach(button=>button.addEventListener('click',()=>{document.querySelectorAll('#sourceMode button').forEach(candidate=>candidate.classList.toggle('active',candidate===button));const sftp=button.dataset.source==='sftp';$('localSource').classList.toggle('hidden',sftp);$('sftpSource').classList.toggle('hidden',!sftp);if(sftp&&!state.sftpFiles.length)loadSftpFiles();}));
-let sftpSearchTimer;$('sftpSearch').addEventListener('input',()=>{clearTimeout(sftpSearchTimer);sftpSearchTimer=setTimeout(()=>loadSftpFiles(),250);});
-$('refreshSftp').addEventListener('click',()=>loadSftpFiles(true));$('sftpFileSelect').addEventListener('change',()=>{const unavailable=!$('sftpFileSelect').value;$('downloadSftpFile').disabled=unavailable;$('loadSftpFile').disabled=unavailable;});$('downloadSftpFile').addEventListener('click',downloadSelectedSftp);$('loadSftpFile').addEventListener('click',loadSelectedSftp);
-$('sftpAccountSelect').addEventListener('change',event=>{state.sftpAccountId=event.target.value;state.sftpFiles=[];clearLoadedSource(state.sftpAccountId?'Marca seleccionada · carga el archivo de esta marca':'Selecciona una marca antes de cargar el archivo');syncSelectedBrand();$('sftpFileSelect').innerHTML=state.sftpAccountId?'<option value="">Consultando cuenta…</option>':'<option value="">Selecciona una marca…</option>';$('downloadSftpFile').disabled=true;$('loadSftpFile').disabled=true;if(state.sftpAccountId&&isSftpSource())loadSftpFiles();else $('sftpStatus').textContent=state.sftpAccountId?'Marca lista para archivo local':'Sin marca seleccionada';});
+document.querySelectorAll('#sourceMode button').forEach(button=>button.addEventListener('click',()=>{
+  if(button.classList.contains('active'))return;
+  document.querySelectorAll('#sourceMode button').forEach(candidate=>candidate.classList.toggle('active',candidate===button));
+  const sftp=button.dataset.source==='sftp';
+  $('localSource').classList.toggle('hidden',sftp);$('sftpSource').classList.toggle('hidden',!sftp);
+  clearNotice();resetPreparationScope();
+}));
+function forgetSftpFile(){
+  if(state.sessionId||ui.loadingFile){
+    clearLoadedSource();resetDestinationMode();syncSelectedBrand({applyRule:false});
+    $('sftpStatus').textContent='Carga el archivo seleccionado para continuar.';
+  }
+}
+let sftpSearchTimer;
+$('sftpSearch').addEventListener('input',()=>{
+  clearTimeout(sftpSearchTimer);++ui.sftpSearchRequest;forgetSftpFile();
+  $('sftpFileSelect').innerHTML='<option value="">Buscando archivos…</option>';
+  $('downloadSftpFile').disabled=true;$('loadSftpFile').disabled=true;
+  sftpSearchTimer=setTimeout(()=>loadSftpFiles(),250);
+});
+$('refreshSftp').addEventListener('click',()=>loadSftpFiles(true));
+$('sftpFileSelect').addEventListener('change',()=>{
+  forgetSftpFile();
+  const unavailable=!$('sftpFileSelect').value;$('downloadSftpFile').disabled=unavailable;$('loadSftpFile').disabled=unavailable||!hasScope('prepare');
+});
+$('downloadSftpFile').addEventListener('click',downloadSelectedSftp);
+$('loadSftpFile').addEventListener('click',loadSelectedSftp);
+$('sftpAccountSelect').addEventListener('change',event=>{
+  clearNotice();state.sftpAccountId=event.target.value;renderBrandFilter('prepare');resetPreparationScope({applyRule:true});
+});
 document.querySelectorAll('#idMode button').forEach(button=>button.addEventListener('click',()=>{state.idMode=button.dataset.mode;document.querySelectorAll('#idMode button').forEach(candidate=>candidate.classList.toggle('active',candidate===button));$('manualIdField').classList.toggle('hidden',state.idMode!=='manual');$('manualIdHint').classList.toggle('hidden',state.idMode!=='manual');updateSelection();}));
 $('manualId').addEventListener('input',updateSelection);
 $('groupPromotions').addEventListener('change',updateSelection);
@@ -820,7 +1122,12 @@ $('upcOriginal').addEventListener('input',updateUpcAddState);$('upcReplacement')
 $('taskStoreSearch').addEventListener('input',renderTaskStores);$('taskCityFilter').addEventListener('change',renderTaskStores);$('taskIdInput').addEventListener('input',updateTaskQueryState);
 $('bulkTaskSearch').addEventListener('input',()=>{state.taskPage=1;renderBulkTasks();});$('bulkTaskStatus').addEventListener('change',()=>{state.taskPage=1;renderBulkTasks();});$('queryAllTasks').addEventListener('click',queryAllTasks);$('clearTaskQueue').addEventListener('click',clearTaskQueue);
 $('bulkTaskPrevious').addEventListener('click',()=>{state.taskPage=Math.max(1,state.taskPage-1);renderBulkTasks();});$('bulkTaskNext').addEventListener('click',()=>{state.taskPage+=1;renderBulkTasks();});$('bulkTaskPageSize').addEventListener('change',event=>{state.taskPageSize=Number(event.target.value)||50;state.taskPage=1;renderBulkTasks();});
-$('automationAccountSelect').addEventListener('change',()=>{state.automationFiles=[];$('automationFileSelect').innerHTML='<option value="">Consultando cuenta…</option>';invalidateAutomationPreview();loadAutomationFiles();});
+$('automationAccountSelect').addEventListener('change',()=>{
+  clearNotice();renderBrandFilter('automation');resetAutomationMode(true);loadAutomationFiles();
+});
+for(const mode of [$('simulationOnly'),$('prepareChanges')])mode.addEventListener('change',()=>{
+  clearNotice();resetAutomationMode();
+});
 $('automationFileMode').addEventListener('change',()=>{updateAutomationForm();if($('automationFileMode').value==='specific'&&!state.automationFiles.length)loadAutomationFiles();});
 $('automationFileSelect').addEventListener('change',()=>updateAutomationForm());
 $('automationActivityId').addEventListener('input',()=>updateAutomationForm());
@@ -831,7 +1138,7 @@ $('automationWriteSftp').addEventListener('change',()=>updateAutomationForm());
 $('automationStartDate').addEventListener('input',()=>updateAutomationForm());$('automationEndDate').addEventListener('input',()=>updateAutomationForm());
 $('automationRefreshFiles').addEventListener('click',()=>loadAutomationFiles(true));
 $('automationPreviewButton').addEventListener('click',prepareAutomationPreview);
-$('automationConfirm').addEventListener('change',event=>{$('automationExecuteButton').disabled=!event.target.checked||!state.automationPreview?.executable;});
+$('automationConfirm').addEventListener('change',event=>{$('automationExecuteButton').disabled=simulating()||state.automationPreview?.simulationOnly||!event.target.checked||!state.automationPreview?.executable;});
 $('automationExecuteButton').addEventListener('click',executeAutomation);
 $('refreshDiagnostics').addEventListener('click',()=>loadDiagnostics(true));
 $('previewButton').addEventListener('click',generatePreview);$('confirmSend').addEventListener('change',event=>$('sendButton').disabled=!event.target.checked);$('sendButton').addEventListener('click',sendPreview);$('queryButton').addEventListener('click',queryTask);

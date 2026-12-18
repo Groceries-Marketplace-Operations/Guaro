@@ -33,7 +33,9 @@ test('frontend local carga CSV y congela el ID manual en la vista previa', async
   assert.match(html, /id="bulkTaskPagination"/);
   assert.equal((html.match(/id="sftpAccountSelect"/g) ?? []).length, 1);
   assert.ok(html.indexOf('id="sftpAccountSelect"') < html.indexOf('id="localSource"'));
-  assert.match(html, /Marca <small>\(obligatoria\)<\/small>/);
+  assert.match(html, /Cuenta SFTP <small>\(obligatoria\)<\/small>/);
+  assert.match(html, /id="prepareBrands"/);
+  assert.match(html, /id="automationBrands"/);
 
   const uploaded = await fetch(`${base}/api/files`, {
     method: 'POST', headers: { 'content-type': 'application/json' },

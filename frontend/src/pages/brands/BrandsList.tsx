@@ -4,7 +4,10 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import Topbar from '../../components/layout/Topbar';
 import Modal from '../../components/ui/Modal';
 import Paginator from '../../components/ui/Paginator';
-import { brandsApi, applicationsApi, webhooksApi, appConfigApi } from '../../api';
+import { brandsApi, webhooksApi, appConfigApi } from '../../api';
+import { brandStoreFetchApi } from './brandStoreFetch';
+import { brandApplicationText } from './brandApplicationText';
+import './brand-application.css';
 import type { AppConfigOption } from '../../types';
 import { useAuth } from '../../auth/AuthContext';
 import './brand-directory.css';
@@ -17,6 +20,7 @@ const KA_TYPES: KaType[] = ['KA', 'CKA', 'SME'];
 const MENU_INTEGRATIONS: MenuIntegration[] = ['api', 'api_whitelist', 'sftp', 'spreadsheets', 'bapp'];
 const PICKING_MODES: PickingMode[] = ['merchant_picking_bapp', 'merchant_picking_dapp', 'dos_en_uno'];
 const PAYMENT_MODES: PaymentMode[] = ['food_mode', 'prepaid_card', 'qr_code'];
+const APP_LINKS = ['missing', 'linked'] as const;
 const LIMIT = 25;
 
 const PlusIcon = () => (
@@ -43,9 +47,15 @@ const KA_STYLE: Record<KaType, { background: string; color: string }> = {
 };
 
 const directoryCopy = {
-  en: { filters: 'More filters', error: 'Could not load brands.' },
-  es: { filters: 'Más filtros', error: 'No se pudieron cargar las marcas.' },
-  'zh-CN': { filters: '更多筛选', error: '无法加载品牌。' },
+  en: { filters: 'More filters', error: 'Could not load brands.', application: 'API application', all: 'All brands',
+    missing: 'Without API application', linked: 'With API application', missingBadge: 'No API app',
+    createFetch: 'Create and fetch stores', saved: 'Brand saved. Could not confirm the store import. Open the brand to check its status.' },
+  es: { filters: 'Más filtros', error: 'No se pudieron cargar las marcas.', application: 'Aplicación API', all: 'Todas',
+    missing: 'Sin aplicación API', linked: 'Con aplicación API', missingBadge: 'Sin app API',
+    createFetch: 'Crear y traer tiendas', saved: 'Marca guardada. No se pudo confirmar el inicio de la importación. Abre la marca para revisar el estado.' },
+  'zh-CN': { filters: '更多筛选', error: '无法加载品牌。', application: 'API 应用', all: '全部',
+    missing: '未关联 API 应用', linked: '已关联 API 应用', missingBadge: '未关联 API 应用',
+    createFetch: '创建并获取门店', saved: '品牌已保存。无法确认门店导入是否已启动。打开品牌以查看状态。' },
 };
 const headers = ['colBrand', 'colCountry', 'colType', 'colMenu', 'colPicking', 'colPayment', 'colOp', 'colShops'];
 function displayValue(value?: string | null) {
@@ -56,6 +66,66 @@ function selectedValue<T extends string>(value: string | null, options: readonly
   return options.find(option => option === value) ?? '';
 }
 
+function CreateApplicationPicker({ country, selected, onChoose }: {
+  country: Country; selected: Application | null; onChoose: (application: Application | null) => void;
+}) {
+  const { lang } = useLang();
+  const t = useT();
+  const labels = brandApplicationText[lang];
+  const [expanded, setExpanded] = useState(false);
+  const [input, setInput] = useState('');
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const waiting = search !== input.trim();
+  const limit = 5;
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearch(input.trim()), 240);
+    return () => window.clearTimeout(timer);
+  }, [input]);
+  const options = useQuery({
+    queryKey: ['brand-create-applications', country, page, search],
+    queryFn: () => brandStoreFetchApi.createOptions(country, { page, limit, q: search || undefined }),
+    enabled: expanded && !selected && !waiting,
+    retry: false,
+  });
+  const total = options.data?.total ?? 0;
+  return <>
+    <span className="form-label">{directoryCopy[lang].application} · {country} ({t('common.optional')})</span>
+    {selected ? <div className="brand-app-summary">
+      <div><strong>{selected.appName}</strong><code>{selected.appId}</code></div>
+      <button type="button" className="btn btn-ghost btn-sm" onClick={() => onChoose(null)}>{t('common.clear')}</button>
+    </div> : <>
+      <div className="brand-app-search">
+        <SearchIcon />
+        <input type="search" className="form-input" placeholder={labels.search} aria-label={labels.search} value={input}
+          autoComplete="off" onFocus={() => setExpanded(true)} onClick={() => setExpanded(true)}
+          onKeyDown={event => {
+            if (event.key === 'Enter') { event.preventDefault(); setExpanded(true); }
+            if (event.key === 'Escape') setExpanded(false);
+          }}
+          onChange={event => { setInput(event.target.value); setPage(1); setExpanded(true); }} />
+      </div>
+      {expanded && <div className="brand-app-options" aria-busy={waiting || options.isLoading}>
+        {waiting || options.isLoading ? <p role="status">{t('common.loading')}</p>
+          : options.isError ? <p role="alert">{labels.loadError} <button type="button" className="btn btn-ghost btn-sm"
+              onClick={() => void options.refetch()}>{labels.retry}</button></p>
+          : !options.data?.data.length ? <p role="status">{search ? labels.noResults : <>
+            {t('pages.brandsList.noAppsForCountry').replace('{country}', country)}{' '}
+            <Link to="/applications" target="_blank" rel="noreferrer">{t('pages.brandsList.createOneArrow')}</Link>
+          </>}</p>
+          : options.data.data.map(app => <label key={app.id}>
+            <input type="radio" name="createBrandApp" checked={false} onChange={() => onChoose(app)} />
+            <strong>{app.appName}</strong><code>{app.appId}</code>
+          </label>)}
+      </div>}
+      {expanded && !waiting && total > limit && <nav className="brand-app-pages" aria-label={labels.pages}>
+        <span aria-live="polite">{(page - 1) * limit + 1}–{Math.min(page * limit, total)} {t('common.of')} {total}</span>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={page === 1} onClick={() => setPage(page - 1)}>{labels.previous}</button>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={page * limit >= total} onClick={() => setPage(page + 1)}>{labels.next}</button>
+      </nav>}
+    </>}
+  </>;
+}
 
 export default function BrandsList() {
   const nav = useNavigate();
@@ -64,11 +134,15 @@ export default function BrandsList() {
   const t = useT();
   const isBpo = account?.roles.includes('bpo') && !account?.roles.includes('admin') && !account?.roles.includes('super_admin');
   const canCreateBrand = hasPermission(account, 'brands.create');
+  const canFetch = account?.roles.some(role => role === 'admin' || role === 'super_admin')
+    && hasPermission(account, 'brands.update') && hasPermission(account, 'integrations.auto_stores_fetch.execute');
   const [open, setOpen] = useState(false);
   const { lang } = useLang();
   const locale = intlLocaleForLang(lang);
   const regionNames = useMemo(() => new Intl.DisplayNames(locale, { type: 'region' }), [locale]);
   const copy = directoryCopy[lang];
+  const appCopy = brandApplicationText[lang];
+  const local = window.location.port === '5273' && ['127.0.0.1', 'localhost'].includes(window.location.hostname);
   const [searchParams, setSearchParams] = useSearchParams();
   const q = searchParams.get('q') ?? '';
   const [dq, setDq] = useState(q.trim());
@@ -78,6 +152,7 @@ export default function BrandsList() {
   const myBrands = Boolean(isBpo && searchParams.get('myBrands') === '1');
   const countryF = selectedValue(searchParams.get('country'), COUNTRIES);
   const kaF = selectedValue(searchParams.get('kaType'), KA_TYPES);
+  const applicationF = selectedValue(searchParams.get('application'), APP_LINKS);
   const menuF = selectedValue(searchParams.get('menuIntegration'), MENU_INTEGRATIONS);
   const pickF = selectedValue(searchParams.get('pickingMode'), PICKING_MODES);
   const payF = selectedValue(searchParams.get('paymentMode'), PAYMENT_MODES);
@@ -97,6 +172,7 @@ export default function BrandsList() {
 
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
+  const [fetchIssue, setFetchIssue] = useState<Pick<Brand, 'id' | 'brandName'> | null>(null);
   const [form, setForm] = useState({
     brandId: '', brandName: '', category: '',
     country: 'MX' as Country,
@@ -104,7 +180,8 @@ export default function BrandsList() {
     menuIntegration: '' as MenuIntegration | '',
     pickingMode: '' as PickingMode | '',
     paymentMode: '' as PaymentMode | '',
-    applicationId: '',
+    application: null as Application | null,
+    fetchStores: false,
     webhookIds: [] as string[],
   });
 
@@ -114,24 +191,20 @@ export default function BrandsList() {
     enabled: open,
   });
 
-  const { data: applications = [] } = useQuery<Application[]>({
-    queryKey: ['applications', { limit: 100 }],
-    queryFn: () => applicationsApi.list({ limit: 100 }).then(r => (r.data as { data: Application[] }).data),
-    enabled: open,
-  });
   const { data: allWebhooks = [] } = useQuery<Webhook[]>({
     queryKey: ['webhooks'],
     queryFn: () => webhooksApi.list().then(r => r.data),
     enabled: open,
   });
 
-  const appsForCountry = applications.filter(a => a.country === form.country);
+  const fetchId = canFetch && form.fetchStores ? form.application?.id : undefined;
 
   const params = {
     page, limit: LIMIT,
     ...(dq       && { q: dq }),
     ...(countryF && { country: countryF }),
     ...(kaF      && { kaType: kaF }),
+    ...(applicationF && { application: applicationF }),
     ...(menuF    && { menuIntegration: menuF }),
     ...(pickF    && { pickingMode: pickF }),
     ...(payF     && { paymentMode: payF }),
@@ -146,12 +219,28 @@ export default function BrandsList() {
 
   const brands = result?.data ?? [];
   const total  = result?.total ?? 0;
+  // Linking the last unlinked brand on a page may remove that entire page.
+  useEffect(() => {
+    if (!result || isError || dq !== q.trim()) return;
+    const lastPage = Math.max(1, Math.ceil(result.total / LIMIT));
+    if (page <= lastPage) return;
+    const next = new URLSearchParams(searchParams);
+    if (lastPage === 1) next.delete('page');
+    else next.set('page', String(lastPage));
+    setSearchParams(next, { replace: true });
+  }, [page, result, isError, dq, q, searchParams, setSearchParams]);
 
   const resetForm = () => setForm({
     brandId: '', brandName: '', category: '', country: 'MX', kaType: 'KA',
     menuIntegration: '', pickingMode: '', paymentMode: '',
-    applicationId: '', webhookIds: [],
+    application: null, fetchStores: false, webhookIds: [],
   });
+  const closeCreate = () => {
+    if (saving) return;
+    setOpen(false);
+    resetForm();
+    setErr('');
+  };
 
   const toggleWebhook = (id: string) =>
     setForm(f => ({
@@ -160,7 +249,9 @@ export default function BrandsList() {
     }));
 
   const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault(); setSaving(true); setErr('');
+    e.preventDefault();
+    if (saving) return;
+    setSaving(true); setErr(''); setFetchIssue(null);
     try {
       const payload = {
         brandId: form.brandId,
@@ -171,11 +262,21 @@ export default function BrandsList() {
         ...(form.menuIntegration && { menuIntegration: form.menuIntegration }),
         ...(form.pickingMode     && { pickingMode: form.pickingMode }),
         ...(form.paymentMode     && { paymentMode: form.paymentMode }),
-        ...(form.applicationId   && { applicationId: form.applicationId }),
+        ...(form.application     && { applicationId: form.application.id }),
         ...(form.webhookIds.length && { webhookIds: form.webhookIds }),
       };
-      await brandsApi.create(payload);
+      const { data: created } = await brandsApi.create(payload);
       qc.invalidateQueries({ queryKey: ['brands'] });
+      if (fetchId) {
+        try {
+          const job = await brandStoreFetchApi.start(created.id, fetchId);
+          qc.setQueryData(['brand-store-fetch', created.id, fetchId], job);
+          nav('/brands/' + created.id);
+        } catch {
+          // The brand is already saved. A retry must only start the store job.
+          setFetchIssue({ id: created.id, brandName: created.brandName });
+        }
+      }
       setOpen(false);
       resetForm();
     } catch (ex: unknown) {
@@ -187,17 +288,22 @@ export default function BrandsList() {
   const filters = [
     { key: 'country', value: countryF, options: COUNTRIES, label: t('pages.brandsList.colCountry'), all: t('pages.brandsList.allCountries') },
     { key: 'kaType', value: kaF, options: KA_TYPES, label: t('pages.brandsList.colType'), all: t('pages.brandsList.allTypes') },
+    { key: 'application', value: applicationF, options: APP_LINKS, label: copy.application, all: copy.all },
     { key: 'menuIntegration', value: menuF, options: MENU_INTEGRATIONS, label: t('pages.brandsList.colMenu'), all: t('pages.brandsList.allMenus') },
     { key: 'pickingMode', value: pickF, options: PICKING_MODES, label: t('pages.brandsList.colPicking'), all: t('pages.brandsList.allPickingModes') },
     { key: 'paymentMode', value: payF, options: PAYMENT_MODES, label: t('pages.brandsList.colPayment'), all: t('pages.brandsList.allPayments') },
   ];
+  function optionLabel(key: string, value: string) {
+    if (key === 'application' && (value === 'missing' || value === 'linked')) return copy[value];
+    return key === 'country' ? regionNames.of(value) ?? value : displayValue(value);
+  }
   function renderFilter(key: string) {
     const filter = filters.find(item => item.key === key)!;
-    return <label><span>{filter.label}</span>
-      <select className="form-select" value={filter.value} onChange={event => changeFilter(key, event.target.value)}>
+    return <label className={key === 'application' ? 'brand-application-filter' : undefined}><span>{filter.label}</span>
+      <select className="form-select" name={key} value={filter.value} onChange={event => changeFilter(key, event.target.value)}>
         <option value="">{filter.all}</option>
         {filter.options.map(value => <option key={value} value={value}>
-          {key === 'country' ? regionNames.of(value) : displayValue(value)}
+          {optionLabel(key, value)}
         </option>)}
       </select>
     </label>;
@@ -234,6 +340,10 @@ export default function BrandsList() {
           </div>
         </div>
 
+        {fetchIssue && <div role="alert" className="brand-fetch-notice is-warning">
+          <div><Link to={'/brands/' + fetchIssue.id}>{fetchIssue.brandName}</Link><span>{copy.saved}</span></div>
+          <button className="btn btn-ghost btn-sm" onClick={() => setFetchIssue(null)}>{t('common.close')}</button>
+        </div>}
         <section className="brand-directory-panel" aria-label={t('pages.brandsList.title')}>
           <div className="brand-directory-toolbar">
             <label className="brand-search-field">
@@ -243,6 +353,7 @@ export default function BrandsList() {
             </label>
             {renderFilter('country')}
             {renderFilter('kaType')}
+            {renderFilter('application')}
             <button type="button" className="btn btn-ghost brand-filter-toggle" aria-expanded={expanded}
               aria-controls="brand-advanced-filters" onClick={() => setExpanded(value => !value)}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
@@ -254,9 +365,12 @@ export default function BrandsList() {
             {renderFilter('menuIntegration')}{renderFilter('pickingMode')}{renderFilter('paymentMode')}
           </div>
           {anyFilter && <div className="brand-directory-applied">
-            {filters.filter(f => f.value).map(f => <button key={f.key} type="button" className="brand-filter-chip"
-              aria-label={t('pages.brandsList.clearFilters') + ' · ' + f.label + ' · ' + displayValue(f.value)}
-              onClick={() => changeFilter(f.key, '')}>{f.label} · {displayValue(f.value)} <XIcon /></button>)}
+            {filters.filter(f => f.value).map(f => {
+              const label = (f.key === 'application' ? '' : f.label + ' · ') + optionLabel(f.key, f.value);
+              return <button key={f.key} type="button" className="brand-filter-chip"
+                aria-label={t('pages.brandsList.clearFilters') + ' · ' + label}
+                onClick={() => changeFilter(f.key, '')}>{label} <XIcon /></button>;
+            })}
             <button type="button" className="brand-clear" onClick={() => setSearchParams({}, { replace: true })}>{t('pages.brandsList.clearFilters')}</button>
           </div>}
           <div className="brand-table-scroll" aria-busy={loading}>
@@ -276,7 +390,7 @@ export default function BrandsList() {
                 {!loading && !isError && brands.map(b => <tr key={b.id} className="brand-directory-row" onClick={() => nav('/brands/' + b.id)}>
                   <td className="brand-identity">
                     <Link to={'/brands/' + b.id} onClick={event => event.stopPropagation()}>{b.brandName}</Link>
-                    <small>{b.brandId}</small>
+                    <small>{b.brandId}{!b.application && <span className="brand-app-missing">{copy.missingBadge}</span>}</small>
                   </td>
                   <td data-label={t('pages.brandsList.colCountry')}>{regionNames.of(b.country) ?? b.country}</td>
                   <td data-label={t('pages.brandsList.colType')}><span className="brand-tier" style={KA_STYLE[b.kaType]}>{b.kaType}</span></td>
@@ -296,16 +410,17 @@ export default function BrandsList() {
       </main>
 
       {open && (
-        <Modal title={t('pages.brandsList.modalTitle')} onClose={() => { setOpen(false); resetForm(); setErr(''); }}
+        <Modal title={t('pages.brandsList.modalTitle')} onClose={closeCreate}
           footer={<>
-            <button className="btn btn-ghost" onClick={() => { setOpen(false); resetForm(); setErr(''); }}>{t('common.cancel')}</button>
-            <button className="btn btn-primary" onClick={handleCreate} disabled={saving}>
-              {saving ? t('pages.brandsList.creating') : t('pages.brandsList.createBrand')}
+            <button className="btn btn-ghost" disabled={saving} onClick={closeCreate}>{t('common.cancel')}</button>
+            <button className="btn btn-primary" type="submit" form="brand-create-form" disabled={saving}>
+              {saving ? t('pages.brandsList.creating') : fetchId ? copy.createFetch : t('pages.brandsList.createBrand')}
             </button>
           </>}
         >
           {err && <div className="error-banner">{err}</div>}
-          <form onSubmit={handleCreate}>
+          <form onSubmit={handleCreate} id="brand-create-form">
+            <fieldset className="brand-create-fields" disabled={saving}>
             <div className="form-row">
               <div className="form-group">
                 <label className="form-label">{t('pages.brandsList.brandIdLabel')} <span style={{ color: 'var(--red)' }}>*</span></label>
@@ -322,7 +437,7 @@ export default function BrandsList() {
               <div className="form-group">
                 <label className="form-label">{t('pages.brandsList.countryLabel')} <span style={{ color: 'var(--red)' }}>*</span></label>
                 <select className="form-select" value={form.country}
-                  onChange={e => setForm(f => ({ ...f, country: e.target.value as Country, applicationId: '' }))}>
+                  onChange={e => setForm(f => ({ ...f, country: e.target.value as Country, application: null, fetchStores: false }))}>
                   {COUNTRIES.map(c => <option key={c} value={c}>{COUNTRY_EMOJI[c]} {c}</option>)}
                 </select>
               </div>
@@ -375,21 +490,13 @@ export default function BrandsList() {
               </select>
             </div>
 
-            <div className="form-group">
-              <label className="form-label">{t('pages.brandsList.applicationLabel')}</label>
-              <select className="form-select" value={form.applicationId}
-                onChange={e => setForm(f => ({ ...f, applicationId: e.target.value }))}>
-                <option value="">{t('pages.brandsList.applicationNone')}</option>
-                {appsForCountry.map(a => (
-                  <option key={a.id} value={a.id}>{a.appName} ({a.appId})</option>
-                ))}
-              </select>
-              {appsForCountry.length === 0 && (
-                <p className="form-hint">
-                  {t('pages.brandsList.noAppsForCountry').replace('{country}', `${COUNTRY_EMOJI[form.country]} ${form.country}`)}{' '}
-                  <a href="/applications" target="_blank" rel="noreferrer" style={{ color: 'var(--link)' }}>{t('pages.brandsList.createOneArrow')}</a>
-                </p>
-              )}
+            <div className="form-group brand-app-body brand-create-app">
+              <CreateApplicationPicker key={form.country} country={form.country} selected={form.application}
+                onChoose={application => setForm(f => ({ ...f, application, fetchStores: false }))} />
+              {canFetch && form.application && <label className={'brand-app-fetch' + (fetchId ? ' is-selected' : '')}>
+                <input type="checkbox" checked={form.fetchStores} onChange={event => setForm(f => ({ ...f, fetchStores: event.target.checked }))} />
+                <span><strong>{appCopy.fetch}</strong><small>{appCopy.help}</small>{local && <small>{appCopy.local}</small>}</span>
+              </label>}
             </div>
 
             {allWebhooks.length > 0 && (
@@ -410,6 +517,7 @@ export default function BrandsList() {
                 </div>
               </div>
             )}
+            </fieldset>
           </form>
         </Modal>
       )}

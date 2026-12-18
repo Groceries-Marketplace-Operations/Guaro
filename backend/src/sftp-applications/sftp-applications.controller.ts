@@ -1,4 +1,4 @@
-import { Body, Controller, DefaultValuePipe, Delete, Get, Param, ParseIntPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, DefaultValuePipe, Delete, Get, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { AccountRole } from '@prisma/client';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -22,8 +22,18 @@ export class SftpApplicationsController {
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
     @Query('limit', new DefaultValuePipe(25), ParseIntPipe) limit: number,
     @Query('q') q?: string,
+    @Query('purpose') purpose?: string,
   ) {
-    return this.service.list({ page, limit, q });
+    return this.service.list({ page, limit, q, purpose });
+  }
+
+  @Get('brand-options')
+  brandOptions(
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Query('limit', new DefaultValuePipe(25), ParseIntPipe) limit: number,
+    @Query('q') q?: string,
+  ) {
+    return this.service.brandOptions({ page, limit, q });
   }
 
   @Post()
@@ -34,8 +44,8 @@ export class SftpApplicationsController {
 
   @Patch(':id')
   @Permissions('sftp_applications.update')
-  update(@Param('id') id: string, @Body() dto: UpdateSftpApplicationDto) {
-    return this.service.update(id, dto);
+  update(@Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateSftpApplicationDto, @CurrentUser() user: JwtUser) {
+    return this.service.update(id, dto, user.id);
   }
 
   @Delete(':id')

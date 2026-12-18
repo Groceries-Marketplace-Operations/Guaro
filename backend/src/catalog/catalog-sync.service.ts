@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import { decrypt } from '../common/crypto.util';
@@ -40,6 +40,28 @@ interface ApplicationShopDetails {
   totalMappings: number;
   failures: number;
   expiresAt: number;
+}
+
+export interface LinkedBrandStoresResult {
+  source: 'didi' | 'local';
+  totalShops: number;
+  created: number;
+  updated: number;
+  skipped: number;
+  detailFailures: number;
+  inventoryMissing?: true;
+}
+
+const MIRROR_PLACEHOLDER = 'LOCAL_ONLY_NO_PRODUCTION_SECRET';
+
+function duplicateKeys(keys: Iterable<string>) {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const key of keys) {
+    if (seen.has(key.trim())) duplicates.add(key.trim());
+    seen.add(key.trim());
+  }
+  return duplicates;
 }
 
 type ContinuationCheck = () => Promise<void> | void;
@@ -131,6 +153,108 @@ export class CatalogSyncService {
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
   ) {}
+
+  // One-off imports must not perform the scheduler's cross-brand reconciliation.
+  async fetchLinkedBrandStores(brandId: string, applicationId: string): Promise<LinkedBrandStoresResult> {
+    const brand = await this.prisma.brand.findUnique({
+      where: { id: brandId },
+      select: {
+        id: true, country: true, brandId: true, deletedAt: true,
+        application: { select: { id: true, country: true, appId: true, appSecret: true, deletedAt: true } },
+      },
+    });
+    if (!brand || brand.deletedAt) throw new NotFoundException('Brand not found');
+    const app = brand.application;
+    if (!app || app.id !== applicationId || app.deletedAt || app.country !== brand.country) {
+      throw new ConflictException('The application is no longer linked or is not available in this country');
+    }
+    await this.assertApplicationHasNoLiveEmergency(applicationId);
+    const local = (this.config.get<string>('NODE_ENV') || process.env.NODE_ENV) === 'development';
+    if (local !== (app.appSecret === MIRROR_PLACEHOLDER)) {
+      throw new ConflictException('Store fetch is unavailable for these credentials in this environment');
+    }
+    const source = local ? 'local' : 'didi';
+    const result = local
+      ? await this.localBrandDetails(applicationId, brand.brandId)
+      : await this.fetchApplicationShopDetails(applicationId, app.appId, this.decryptSecret(app.appSecret), undefined, true);
+    if (result.totalMappings && result.failures === result.totalMappings) {
+      throw new Error('Could not fetch details for any shop in the application');
+    }
+    const duplicateStores = duplicateKeys(result.details.map(shop => shop.shopId));
+    const duplicateCodes = duplicateKeys(result.details.map(shop => shop.appShopId));
+    const shops = result.details.filter(shop => shop.brandId && shop.brandId === brand.brandId
+      && !duplicateStores.has(shop.shopId.trim()) && !duplicateCodes.has(shop.appShopId.trim()));
+
+    // Do not hold database locks during the remote fetch. Revalidate and lock
+    // the exact pair before publishing so a stale job cannot follow a relink.
+    return this.prisma.$transaction(async tx => {
+      const locked = await tx.$queryRaw<{ id: string }[]>`
+        SELECT b.id FROM brand b JOIN application a ON a.id = b.application_id
+        WHERE b.id = ${brandId}::uuid AND a.id = ${applicationId}::uuid
+          AND b.brand_id = ${brand.brandId} AND a.app_id = ${app.appId}
+          AND b.deleted_at IS NULL AND a.deleted_at IS NULL AND a.country = b.country
+        FOR NO KEY UPDATE OF b FOR SHARE OF a
+      `;
+      if (locked.length !== 1) throw new ConflictException('The application link changed during the fetch');
+      await this.assertApplicationHasNoLiveEmergency(applicationId, tx);
+      if (local && !result.totalMappings) {
+        const totalShops = await tx.shop.count({
+          where: { brandId, deletedAt: null, brand: { applicationId, deletedAt: null } },
+        });
+        return { source, totalShops, created: 0, updated: 0, skipped: 0, detailFailures: 0, inventoryMissing: true as const };
+      }
+      const saved = await this.saveLinkedStores(tx, brandId, shops);
+      return {
+        source, ...saved, skipped: result.totalMappings - result.failures - saved.totalShops,
+        detailFailures: result.failures,
+      };
+    }, { timeout: 30_000 });
+  }
+
+  private async localBrandDetails(applicationId: string, brandId: string) {
+    const inventory = await this.prisma.applicationShopInventoryShop.findMany({
+      where: { inventory: { applicationId }, brandExternalId: brandId },
+      select: { shopId: true, appShopId: true, shopName: true, brandExternalId: true, city: true, address: true },
+    });
+    return {
+      details: inventory.map(({ shopName, brandExternalId, ...shop }) => ({
+        ...shop, name: shopName, brandId: brandExternalId, latitude: null, longitude: null,
+      })),
+      totalMappings: inventory.length, failures: 0,
+    };
+  }
+
+  private async saveLinkedStores(tx: Prisma.TransactionClient, brandId: string, shops: CatalogShopDetail[]) {
+    const rows = shops.filter(shop => shop.shopId.trim() && shop.appShopId.trim());
+    if (!rows.length) return { totalShops: 0, created: 0, updated: 0 };
+
+    // Both the global shop_id and the (brand, app_shop_id) key are unique.
+    // Races and soft-deleted IDs are harmless conflicts, never upsert targets.
+    const { count: created } = await tx.shop.createMany({
+      data: rows.map(shop => ({ ...shop, brandId, status: 'integrated' as const })),
+      skipDuplicates: true,
+    });
+    const updated = await tx.$executeRaw`
+      UPDATE shop s SET name = COALESCE(r.name, s.name), city = COALESCE(r.city, s.city),
+        address = COALESCE(r.address, s.address), latitude = COALESCE(r.latitude, s.latitude),
+        longitude = COALESCE(r.longitude, s.longitude), updated_at = NOW()
+      FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS r(
+        "shopId" text, "appShopId" text, name text, city text, address text,
+        latitude numeric(9,6), longitude numeric(9,6))
+      WHERE s.brand_id = ${brandId}::uuid AND s.deleted_at IS NULL
+        AND s.shop_id = r."shopId" AND s.app_shop_id = r."appShopId"
+        AND (s.name, s.city, s.address, s.latitude, s.longitude) IS DISTINCT FROM
+          (COALESCE(r.name,s.name), COALESCE(r.city,s.city), COALESCE(r.address,s.address),
+           COALESCE(r.latitude,s.latitude), COALESCE(r.longitude,s.longitude))
+    `;
+    const pairs = new Map(rows.map(shop => [shop.shopId, shop.appShopId]));
+    const published = await tx.shop.findMany({
+      where: { brandId, deletedAt: null, shopId: { in: [...pairs.keys()] } },
+      select: { shopId: true, appShopId: true },
+    });
+    const totalShops = published.filter(shop => pairs.get(shop.shopId) === shop.appShopId).length;
+    return { totalShops, created, updated };
+  }
 
   async syncBrandStores(brandId: string, ensureActive?: ContinuationCheck) {
     await ensureActive?.();
@@ -475,13 +599,17 @@ export class CatalogSyncService {
     appId: string,
     appSecret: string,
     ensureActive?: ContinuationCheck,
+    linked = false,
   ): Promise<ApplicationShopDetails> {
     await ensureActive?.();
     const cached = this.applicationShopCache.get(appId);
-    if (cached && cached.expiresAt > Date.now()) return cached;
+    if (!linked && cached && cached.expiresAt > Date.now()) return cached;
 
-    const mappings = await fetchShopIdMap(appId, appSecret);
-    const targets = [...mappings.entries()].map(([shopId, appShopId]) => ({ shopId, appShopId }));
+    const mappings = await fetchShopIdMap(appId, appSecret, undefined, linked ? { maxRateLimitRetries: 2 } : {});
+    const ambiguous = linked ? duplicateKeys(mappings.values()) : new Set<string>();
+    const targets = [...mappings.entries()]
+      .filter(([id, code]) => !linked || (/^\d+$/.test(id) && code.trim() && !['undefined', 'null'].includes(code) && !ambiguous.has(code.trim())))
+      .map(([shopId, appShopId]) => ({ shopId, appShopId }));
     const details: CatalogShopDetail[] = [];
     let failures = 0;
 
@@ -495,6 +623,7 @@ export class CatalogSyncService {
         appSecret,
         shop,
         ensureActive,
+        linked,
       )));
       await ensureActive?.();
       for (const result of results) {
@@ -506,11 +635,11 @@ export class CatalogSyncService {
 
     const result = {
       details,
-      totalMappings: targets.length,
+      totalMappings: mappings.size,
       failures,
       expiresAt: Date.now() + 30 * 60_000,
     };
-    this.applicationShopCache.set(appId, result);
+    if (!linked) this.applicationShopCache.set(appId, result);
     return result;
   }
 
@@ -520,6 +649,7 @@ export class CatalogSyncService {
     appSecret: string,
     shop: { shopId: string; appShopId: string },
     ensureActive?: ContinuationCheck,
+    linked = false,
   ): Promise<CatalogShopDetail> {
     let lastError = 'Unknown shop detail error';
     for (let attempt = 1; attempt <= 3; attempt++) {
@@ -538,10 +668,16 @@ export class CatalogSyncService {
           throw new Error(`${endpoint} failed: ${body.errmsg ?? `HTTP ${response.status}`} (errno=${body.errno ?? 'unknown'})`);
         }
         const detail = body.data as Record<string, unknown>;
+        // A store can be rebound between fetching the directory and resolving
+        // its code. A conflicting detail must never be applied to the old ID.
+        const mismatched = linked && (
+          (detail.shop_id != null && textValue(detail.shop_id) !== shop.shopId)
+          || (detail.app_shop_id != null && textValue(detail.app_shop_id) !== shop.appShopId)
+        );
         return {
           shopId: shop.shopId,
           appShopId: shop.appShopId,
-          brandId: textValue(detail.brand_id) || null,
+          brandId: mismatched ? null : textValue(detail.brand_id) || null,
           name: textValue(detail.name) || null,
           city: inferShopCity(detail),
           address: textValue(detail.addr ?? detail.announce ?? detail.poi_name) || null,
@@ -556,8 +692,8 @@ export class CatalogSyncService {
     throw new Error(`${shop.shopId}: ${lastError}`);
   }
 
-  private async assertApplicationHasNoLiveEmergency(applicationId: string): Promise<void> {
-    const emergency = await this.prisma.storeEmergency.findFirst({
+  private async assertApplicationHasNoLiveEmergency(applicationId: string, db: Pick<Prisma.TransactionClient, 'storeEmergency'> = this.prisma): Promise<void> {
+    const emergency = await db.storeEmergency.findFirst({
       where: {
         ...storeEmergencyLiveWhere(),
         brand: { applicationId },

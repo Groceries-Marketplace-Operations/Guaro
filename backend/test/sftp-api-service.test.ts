@@ -34,7 +34,7 @@ const dto = {
 
 function harness() {
   const application = { country: 'MX', appSecret: 'private-api-secret' };
-  const sftpApplication = { brandId: dto.brandId as string | null, password: 'private-sftp-secret' };
+  const sftpApplication = { brandId: dto.brandId as string | null, brandLinks: [] as {brandId: string}[], password: 'private-sftp-secret' };
   const saved: any[] = [];
   const audits: any[] = [];
   const prisma: any = {
@@ -192,7 +192,12 @@ test('picker filters catalogs by country and brand without selecting secrets', a
   h.prisma.sftpApplication.findMany = async ({ where, select }: any) => {
     assert.equal(where.active, true);
     assert.equal(where.deletedAt, null);
-    assert.deepEqual(where.OR, [{ brandId: dto.brandId }, { brandId: null }]);
+    assert.equal(where.purpose, 'catalog');
+    assert.equal(where.deletedAt, null);
+    assert.deepEqual(where.OR, [
+      { brandLinks: { some: { brandId: dto.brandId } } },
+      { brandLinks: { none: {} }, OR: [{ brandId: dto.brandId }, { brandId: null, linksUpdatedAt: null }] },
+    ]);
     assert.ok(!select.password);
     return [];
   };
@@ -235,4 +240,25 @@ test('updates only log changed settings and preserve zone for older clients', as
   await h.service.save({ ...dto, timeZone: 'America/Costa_Rica' }, actor, 'rule');
   assert.deepEqual(h.audits[0].changes, [{ field: 'timeZone', previous: rule.timeZone, current: 'America/Costa_Rica' }]);
   assert.ok((await validate(plainToInstance(SftpApiDto, { ...dto, timeZone: 'UTC' }))).some(e => e.property === 'timeZone'));
+});
+
+test('shared SFTP accounts only accept linked brands, even with an empty or stale legacy brand', async () => {
+  const h = harness();
+  h.sftpApplication.brandLinks = [{ brandId: 'other-brand' }, { brandId: 'third-brand' }];
+  await assert.rejects(h.service.save(dto, actor), /otra marca/);
+  h.sftpApplication.brandId = null;
+  await assert.rejects(h.service.save(dto, actor), /otra marca/);
+  assert.equal(h.saved.length, 0);
+  h.sftpApplication.brandLinks.push({ brandId: dto.brandId });
+  await h.service.save(dto, actor);
+  assert.equal(h.saved.length, 1);
+  assert.equal(h.saved[0].data.applicationId, dto.applicationId);
+});
+
+test('SFTP to API cannot use a promotion source or one cleared by an administrator', async () => {
+  const h = harness();
+  Object.assign(h.sftpApplication, { purpose: 'promotions' });
+  await assert.rejects(h.service.save(dto, actor), /SFTP de catálogo/);
+  Object.assign(h.sftpApplication, { purpose: 'catalog', brandId: null, linksUpdatedAt: new Date() });
+  await assert.rejects(h.service.save(dto, actor), /otra marca/);
 });

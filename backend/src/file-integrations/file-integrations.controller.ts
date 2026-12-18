@@ -110,7 +110,12 @@ export class FileIntegrationsController {
         id: true, name: true, active: true,
         dictionarySnapshot: { select: { report: true } },
         offerMenuUploadRules: { where: { deletedAt: null }, select: { id: true, name: true, active: true, filePattern: true, scheduleHours: true, timezone: true } },
-        brand: { select: { brandName: true } },
+        brand: { select: { brandId: true, brandName: true } },
+        brandLinks: {
+          where: { brand: { deletedAt: null } },
+          orderBy: { brand: { brandName: 'asc' } },
+          select: { brand: { select: { brandId: true, brandName: true } } },
+        },
         fileIntegrationRules: {
           where: { deletedAt: null },
           select: { id: true, name: true, kind: true, active: true, filePattern: true,
@@ -125,7 +130,15 @@ export class FileIntegrationsController {
       },
       orderBy: { name: 'asc' },
     });
-    return accounts.map(({ dictionarySnapshot, ...account }) => ({ ...account, snapshot: dictionaryReport(dictionarySnapshot?.report ?? null) }));
+    return accounts.map(({ dictionarySnapshot, brandLinks, brand, ...account }) => {
+      const brands = brandLinks.length ? brandLinks.map(link => link.brand) : brand ? [brand] : [];
+      return {
+        ...account, brands,
+        // The existing dictionary searches and displays this single label.
+        brand: brands.length ? { brandName: brands.map(item => item.brandName).join(' · ') } : null,
+        snapshot: dictionaryReport(dictionarySnapshot?.report ?? null),
+      };
+    });
   }
 
   @Get('stock-capabilities')

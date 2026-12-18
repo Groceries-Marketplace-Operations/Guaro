@@ -81,7 +81,9 @@ function decodeAuthSelections(value) {
     if (!accountId || accountId.length > 160 || !/^[A-Za-z0-9]{1,64}$/.test(appShopId)) {
       throw new Error('Invalid store authentication selection');
     }
-    return { accountId, appShopId };
+    const brandId = typeof selection.brandId === 'string' ? selection.brandId.trim() : '';
+    const shopId = typeof selection.shopId === 'string' ? selection.shopId.trim() : '';
+    return { accountId, appShopId, brandId, shopId };
   });
 }
 
@@ -92,7 +94,93 @@ function globMatcher(pattern) {
   return new RegExp(`^${escaped}$`, 'i');
 }
 
+// The manager injects grants separately from file names, selections and user input.
+const grants = globalThis.__PROMO_SFTP_BRANDS;
+const promotionScope = process.env.PROMO_SFTP_LOCAL_RUNNER === '1' ? { purpose: 'promotions' } : {};
+function accountGrant(account) {
+  const grant = grants.find(entry => entry.sftpApplicationId === account.id
+    || entry.accountName.toLowerCase() === account.name.toLowerCase());
+  if (grant && (grant.sftpApplicationId !== account.id || grant.accountName !== account.name)) {
+    throw new Error('La cuenta SFTP cambió. Revisa sus marcas autorizadas.');
+  }
+  return grant;
+}
+
+const shopFields = { shopId: true, appShopId: true, name: true, city: true };
+async function readSharedBrands(grant, selections = null) {
+  if (grant.brandIds.length === 0) return [];
+  const brands = await prisma.brand.findMany({
+    where: { deletedAt: null, brandId: { in: grant.brandIds } },
+    select: {
+      brandId: true, brandName: true,
+      application: { select: {
+        id: true, appName: true, deletedAt: true,
+        ...(selections ? { appId: true, appSecret: true } : {}),
+      } },
+      shops: {
+        where: { deletedAt: null, ...(selections ? { appShopId: { in: selections.map(s => s.appShopId) } } : {}) },
+        orderBy: [{ city: 'asc' }, { name: 'asc' }, { appShopId: 'asc' }],
+        select: shopFields,
+      },
+    },
+  });
+  if (brands.length !== grant.brandIds.length || new Set(brands.map(b => b.application?.id)).size !== 1
+      || brands.some(b => !grant.brandIds.includes(b.brandId)
+        || (grant.applicationId && b.application?.id !== grant.applicationId)
+        || (grant.applicationName ? b.application?.appName !== grant.applicationName || b.application?.deletedAt
+          : Boolean(selections) || grant.brandIds.length !== 1))) {
+    throw new Error(`Revisa las marcas y la aplicación de ${grant.accountName} antes de continuar.`);
+  }
+  return brands;
+}
+
+async function readConfiguration() {
+  const rules = await prisma.fileIntegrationRule.findMany({
+    where: { kind: 'complex_promotion_reader', active: true, deletedAt: null,
+      sftpApplication: { ...promotionScope, active: true, deletedAt: null } },
+    orderBy: { updatedAt: 'desc' },
+    select: {
+      name: true, active: true, filePattern: true,
+      sftpApplication: { select: { id: true, name: true, rootPath: true, brandId: true } },
+    },
+  });
+  const singleIds = [...new Set(rules.map(rule => rule.sftpApplication)
+    .filter(account => !accountGrant(account) && account.brandId).map(account => account.brandId))];
+  const singles = singleIds.length ? await prisma.brand.findMany({
+    where: { id: { in: singleIds }, deletedAt: null },
+    select: { id: true, brandId: true, brandName: true, shops: {
+      where: { deletedAt: null },
+      orderBy: [{ city: 'asc' }, { name: 'asc' }, { appShopId: 'asc' }],
+      select: shopFields,
+    } },
+  }) : [];
+  const names = new Map();
+  const result = [];
+  for (const rule of rules) {
+    const account = rule.sftpApplication;
+    const key = account.name.toLowerCase();
+    if (names.has(key)) {
+      if (names.get(key) !== account.id) throw new Error('Hay dos cuentas SFTP con el mismo nombre.');
+      continue;
+    }
+    names.set(key, account.id);
+    const grant = accountGrant(account);
+    if (grant) {
+      const brands = await readSharedBrands(grant);
+      account.brands = brands.map(({ brandId, brandName, shops }) => ({ brandId, brandName, shops }));
+    } else {
+      account.brand = singles.find(brand => brand.id === account.brandId) ?? null;
+    }
+    result.push(rule);
+  }
+  return { rules: result };
+}
+
 (async () => {
+  if (command === 'configuration') {
+    process.stdout.write(JSON.stringify(await readConfiguration()));
+    return;
+  }
   if (command === 'stores') {
     const brand = await prisma.brand.findFirst({
       where: { brandName: { contains: 'Soriana', mode: 'insensitive' }, deletedAt: null },
@@ -142,27 +230,61 @@ function globMatcher(pattern) {
     const accountIds = [...new Set(selections.map(selection => selection.accountId))];
     const applications = await prisma.sftpApplication.findMany({
       where: {
+        ...promotionScope,
+        fileIntegrationRules: { some: { kind: 'complex_promotion_reader', active: true, deletedAt: null } },
         active: true,
         deletedAt: null,
         OR: accountIds.map(name => ({ name: { equals: name, mode: 'insensitive' } })),
       },
-      select: {
-        name: true,
-        brand: {
-          select: {
-            deletedAt: true,
-            application: true,
-          },
-        },
-      },
+      select: { id: true, name: true, brandId: true, linksUpdatedAt: true },
     });
     const applicationByAccount = new Map(applications.map(application => [application.name.toLocaleLowerCase('en'), application]));
+    if (applicationByAccount.size !== applications.length) throw new Error('La cuenta SFTP es ambigua.');
+    // A shared account's optional direct brand is never a credentials fallback.
+    const directIds = applications.filter(account => !accountGrant(account) && account.brandId).map(account => account.brandId);
+    const directBrands = directIds.length ? await prisma.brand.findMany({
+      where: { id: { in: directIds }, deletedAt: null },
+      select: { id: true, brandId: true, application: { select: { id: true, appId: true, appSecret: true, deletedAt: true } } },
+    }) : [];
+    const directById = new Map(directBrands.map(brand => [brand.id, brand]));
+    const shared = new Map();
+    for (const account of applications) {
+      const grant = accountGrant(account);
+      if ((account.linksUpdatedAt?.toISOString() ?? null) !== (grant?.editedAt ?? null)) {
+        throw new Error('Las marcas de la cuenta cambiaron. Actualiza el gestor.');
+      }
+      if (!grant) continue;
+      const selected = selections.filter(s => s.accountId.toLowerCase() === account.name.toLowerCase());
+      const active = await prisma.fileIntegrationRule.findFirst({
+        where: { kind: 'complex_promotion_reader', sftpApplicationId: account.id, active: true, deletedAt: null },
+        select: { id: true },
+      });
+      if (!active) throw new Error('La cuenta compartida ya no tiene una regla activa de promociones.');
+      const brands = await readSharedBrands(grant, selected);
+      const verified = new Map();
+      for (const brand of brands) {
+        for (const shop of brand.shops) {
+          if (verified.has(shop.appShopId)) throw new Error('App Shop ID ambiguo en la cuenta compartida.');
+          verified.set(shop.appShopId, { shopId: shop.shopId, brandId: brand.brandId, application: brand.application });
+        }
+      }
+      shared.set(account.id, verified);
+    }
     const resolved = selections.map(selection => {
       const application = applicationByAccount.get(selection.accountId.toLocaleLowerCase('en'));
-      if (!application?.brand || application.brand.deletedAt || !application.brand.application || application.brand.application.deletedAt) {
+      if (application && shared.has(application.id)) {
+        const store = shared.get(application.id).get(selection.appShopId);
+        if (!store || store.brandId !== selection.brandId || !selection.shopId || store.shopId !== selection.shopId) {
+          throw new Error('La tienda no pertenece a la marca elegida en esta cuenta compartida.');
+        }
+        return { selection, application: store.application };
+      }
+      const brand = directById.get(application?.brandId);
+      const direct = brand?.application;
+      if (!direct || direct.deletedAt || selection.brandId !== brand.brandId) {
         throw new Error(`Brand application is not available for ${selection.accountId}`);
       }
-      return { selection, application: application.brand.application };
+      return { selection, application: direct };
     });
     const { getAuthToken } = require('./dist/queue/handlers/didi-food.util');
     const secretByApplication = new Map();
@@ -178,8 +300,7 @@ function globMatcher(pattern) {
           secretByApplication.set(application.id, appSecret);
         }
         tokens[index] = {
-          accountId: selection.accountId,
-          appShopId: selection.appShopId,
+          ...selection,
           token: await getAuthToken(application.appId, appSecret, selection.appShopId),
         };
       }
@@ -190,8 +311,14 @@ function globMatcher(pattern) {
   }
   if (command === 'bound-stores-account') {
     const { accountId } = decodeAccountRequest(encodedName);
+    if (grants.some(g => g.accountName.toLowerCase() === accountId.toLowerCase())) {
+      throw new Error('Para cuentas compartidas, actualiza las tiendas desde el catálogo de marcas.');
+    }
     const sftpApplication = await prisma.sftpApplication.findFirst({
       where: {
+        ...promotionScope,
+        linksUpdatedAt: null,
+        fileIntegrationRules: { some: { kind: 'complex_promotion_reader', deletedAt: null, active: true } },
         name: { equals: accountId, mode: 'insensitive' },
         active: true,
         deletedAt: null,
@@ -256,6 +383,8 @@ function globMatcher(pattern) {
         where: {
           kind: 'complex_promotion_reader', active: true, deletedAt: null,
           sftpApplication: {
+            ...promotionScope,
+            id: grants.find(g => g.accountName.toLowerCase() === accountRequest.accountId.toLowerCase())?.sftpApplicationId,
             name: { equals: accountRequest.accountId, mode: 'insensitive' },
             active: true, deletedAt: null,
           },
@@ -267,7 +396,7 @@ function globMatcher(pattern) {
         where: {
           kind: 'complex_promotion_reader', active: true, deletedAt: null,
           name: { contains: 'Soriana', mode: 'insensitive' },
-          sftpApplication: { active: true, deletedAt: null },
+          sftpApplication: { ...promotionScope, active: true, deletedAt: null },
         },
         orderBy: { updatedAt: 'desc' },
         include: { sftpApplication: true },
@@ -277,35 +406,6 @@ function globMatcher(pattern) {
     where: { name: { equals: 'Soriana', mode: 'insensitive' }, active: true, deletedAt: null },
   });
   if (!application) throw new Error('Active Soriana SFTP application not found');
-  if (command === 'configuration') {
-    const rules = await prisma.fileIntegrationRule.findMany({
-      where: { kind: 'complex_promotion_reader', deletedAt: null },
-      select: {
-        name: true,
-        active: true,
-        filePattern: true,
-        sftpApplication: {
-          select: {
-            name: true,
-            rootPath: true,
-            brand: {
-              select: {
-                brandId: true,
-                brandName: true,
-                shops: {
-                  where: { deletedAt: null },
-                  orderBy: [{ city: 'asc' }, { name: 'asc' }, { appShopId: 'asc' }],
-                  select: { shopId: true, appShopId: true, name: true, city: true },
-                },
-              },
-            },
-          },
-        },
-      },
-    });
-    process.stdout.write(JSON.stringify({ application: { name: application.name, rootPath: application.rootPath }, rules }));
-    return;
-  }
   const client = new SftpClient('promo-manager-remote');
   try {
     await client.connect({

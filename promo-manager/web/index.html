@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>DiDi Promo Manager</title>
-  <meta name="description" content="Consola local para preparar, enviar y consultar promociones de DiDi Food.">
-  <link rel="stylesheet" href="./styles.css">
-  <link rel="stylesheet" href="./extra.css">
+  <meta name="description" content="Consola de Tequila para preparar, enviar y consultar promociones de DiDi Food.">
+  <link rel="stylesheet" href="./styles.css?v=accounts-1">
+  <link rel="stylesheet" href="./extra.css?v=accounts-1">
 </head>
 <body>
   <a class="skip-link" href="#mainContent">Saltar al contenido</a>
@@ -17,37 +17,62 @@
     </div>
     <div class="topbar-actions">
       <a class="documentation-link" href="#documentation">Cómo funciona</a>
-      <div class="environment"><i></i> API de producción <span>· app local</span></div>
+      <div class="environment"><i></i> Tequila · Producción <span>· los envíos confirmados son reales</span></div>
     </div>
   </header>
 
   <main class="shell" id="mainContent">
     <section class="hero">
       <div>
-        <p class="eyebrow">CENTRO DE OPERACIONES</p>
-        <h1 id="viewTitle">Promociones, bajo control.</h1>
-        <p id="viewDescription">Prepara tus promociones, elige el destino y revisa cada envío.</p>
+        <h1 id="viewTitle">Cuentas y marcas</h1>
+        <p id="viewDescription">Consulta qué marcas y tiendas están vinculadas a cada cuenta SFTP.</p>
       </div>
       <details class="hero-status">
-        <summary>Conexión a DiDi</summary>
+        <summary>Configuración de la API</summary>
         <span>Endpoint de envío</span>
         <code id="apiEndpoint">Cargando…</code>
       </details>
     </section>
 
     <nav class="section-nav" aria-label="Secciones de Promo Manager">
-      <a href="#prepare" data-view-link="prepare" aria-current="page"><span class="nav-icon" aria-hidden="true">01</span> Preparar envío</a>
-      <a href="#sftpAutomation" data-view-link="automation"><span class="nav-icon" aria-hidden="true">02</span> Operación SFTP</a>
-      <a href="#tracking" data-view-link="tracking"><span class="nav-icon" aria-hidden="true">03</span> Seguimiento <span id="trackingBadge" class="nav-badge hidden">0</span></a>
-      <a href="#diagnostics" data-view-link="diagnostics"><span class="nav-icon" aria-hidden="true">04</span> Diagnóstico</a>
-      <a href="#documentation" data-view-link="guide"><span class="nav-icon" aria-hidden="true">?</span> Guía</a>
+      <a href="#accounts" data-view-link="accounts" aria-current="page">Cuentas y marcas</a>
+      <a href="#prepare" data-view-link="prepare">Un solo archivo</a>
+      <a href="#sftpAutomation" data-view-link="automation">Un archivo por tienda</a>
+      <a href="#tracking" data-view-link="tracking">Seguimiento <span id="trackingBadge" class="nav-badge hidden">0</span></a>
+      <a href="#diagnostics" data-view-link="diagnostics">Diagnóstico</a>
+      <a href="#documentation" data-view-link="guide">Guía</a>
     </nav>
 
     <div id="operationStatus" class="operation-status hidden" role="status"><span class="operation-spinner" aria-hidden="true"></span><span id="operationStatusText"></span><small>Puedes cambiar de sección mientras continúa.</small></div>
     <div id="notice" class="notice hidden" role="status"></div>
 
+    <section class="account-directory" id="accounts" data-view-panel="accounts" aria-label="Directorio de cuentas SFTP">
+      <div class="directory-toolbar">
+        <input id="accountSearch" type="search" placeholder="Buscar por cuenta, marca o ID de marca" aria-label="Buscar cuenta o marca">
+        <div id="accountFilters" class="directory-filters" role="group" aria-label="Filtrar cuentas SFTP">
+          <button type="button" data-kind="all" aria-pressed="true">Todas</button>
+          <button type="button" data-kind="shared" aria-pressed="false">Varias marcas</button>
+          <button type="button" data-kind="unlinked" aria-pressed="false">Sin marca</button>
+        </div>
+        <span id="accountTotal" role="status">Cargando cuentas…</span>
+      </div>
+      <div class="directory-scroll">
+        <table class="directory-table" aria-label="Cuentas SFTP y marcas vinculadas">
+          <thead><tr><th>Cuenta SFTP</th><th>Marcas vinculadas</th><th>Tiendas</th><th>Usar esta cuenta</th></tr></thead>
+          <tbody id="accountRows"></tbody>
+        </table>
+      </div>
+      <p class="directory-note">Las marcas se configuran en Aplicaciones SFTP de Tequila. Las tiendas se cuentan según el catálogo de cada marca. «Por tienda» muestra cuántas tienen archivo.</p>
+      <details class="directory-help">
+        <summary>¿Cómo se vinculan las marcas a una cuenta SFTP?</summary>
+        <p>Este directorio es de consulta. Elegir marcas para una operación no cambia los vínculos.</p>
+        <p>En <a target="_top" href="/tequila/sftp-applications">Aplicaciones SFTP</a>, busca la cuenta y elige «Configurar marcas». Selecciona «Promociones» y guarda las marcas. Al volver a abrir el gestor se actualizan los vínculos.</p>
+        <p>Una marca puede tener un SFTP de catálogo, otro de promociones y una aplicación API. Las marcas que comparten un SFTP de promociones deben usar la misma aplicación DiDi.</p>
+      </details>
+    </section>
+
     <section class="preparation-overview" data-view-panel="prepare" aria-label="Estado de preparación">
-      <div><span class="overview-number">1</span><div><span>Archivo de origen</span><strong id="overviewSource">Selecciona una marca y carga un archivo</strong></div></div>
+      <div><span class="overview-number">1</span><div><span>Archivo de origen</span><strong id="overviewSource">Elige una cuenta y carga un archivo</strong></div></div>
       <div><span class="overview-number">2</span><div><span>Tiendas destino</span><strong id="overviewDestination">Elige las tiendas que recibirán el envío</strong></div></div>
       <div><span class="overview-number">3</span><div><span>Promociones</span><strong id="overviewSelection">Selecciona y genera la vista previa</strong></div></div>
     </section>
@@ -61,10 +86,11 @@
           <button type="button" data-source="sftp">SFTP promociones</button>
         </div>
         <label class="field brand-source-field">
-          <span>Marca <small>(obligatoria)</small></span>
-          <select id="sftpAccountSelect"><option value="">Selecciona una marca…</option></select>
-          <small>El archivo no determina la marca. Esta selección limita las tiendas destino y las credenciales utilizadas.</small>
+          <span>Cuenta SFTP <small>(obligatoria)</small></span>
+          <select id="sftpAccountSelect"><option value="">Selecciona una cuenta…</option></select>
+          <small>La cuenta define las marcas disponibles. El archivo puede venir de tu computadora o del SFTP.</small>
         </label>
+        <div id="prepareBrands" class="brand-scope hidden"></div>
         <div id="localSource">
           <label id="dropzone" class="dropzone" for="fileInput">
             <input id="fileInput" type="file" accept=".csv,.txt,.tsv,.xlsx,.xls">
@@ -86,10 +112,11 @@
 
         </div>
         <div class="control-card">
-        <div class="section-heading"><span>02</span><div><h2>Destino</h2><p>La autenticación define la tienda</p></div></div>
+        <div class="section-heading"><span>02</span><div><h2>Tiendas de destino</h2><p>Cada tienda elegida recibirá las mismas promociones.</p></div></div>
+        <p id="sourceRestriction" class="brand-match hidden" role="status"></p>
         <div class="segmented destination-mode" id="destinationMode">
           <button type="button" data-mode="selected" class="active">Elegir tiendas</button>
-          <button type="button" data-mode="all">Toda la marca</button>
+          <button type="button" data-mode="all" id="allDestinations">Todas las tiendas</button>
         </div>
         <div id="selectedDestinationControls">
           <div class="store-filter-grid">
@@ -99,10 +126,10 @@
           <div id="storePicker" class="store-picker" role="group" aria-label="Tiendas de la marca seleccionada"></div>
           <div class="store-picker-footer">
             <strong id="destinationCount">0 seleccionadas</strong>
-            <span><button id="selectVisibleStores" type="button">Seleccionar visibles</button><button id="clearStores" type="button">Limpiar</button></span>
+            <span><button id="selectVisibleStores" type="button">Añadir visibles</button><button id="clearStores" type="button">Limpiar</button></span>
           </div>
         </div>
-        <div id="allDestinationSummary" class="all-destination-summary hidden"><strong id="allStoreCount">Toda la marca</strong><span>Se preparará una solicitud independiente, con su propia autenticación, para cada tienda.</span></div>
+        <div id="allDestinationSummary" class="all-destination-summary hidden"><strong id="allStoreCount">Todas las tiendas</strong><span>Incluye todas las ciudades de las marcas elegidas. Para limitar el envío por ciudad, usa «Elegir tiendas».</span></div>
         <label id="authTokenField" class="field"><span>Token de autenticación <small>(opcional para una tienda)</small></span><input id="authToken" type="password" autocomplete="off" placeholder="Tequila puede generar el token sin mostrarlo"></label>
         </div>
         <details class="control-card optional-settings">
@@ -211,41 +238,59 @@
     <section id="sftpAutomation" class="panel sftp-automation-panel" data-view-panel="automation">
       <div class="automation-heading">
         <div>
-          <p class="eyebrow">OPERACIÓN SFTP POR TIENDA</p>
-          <h2>Una operación para todas tus tiendas</h2>
-          <p>Toma el archivo más reciente de cada tienda —o uno específico—, permite ajustar su vigencia, filtra el tipo de promoción y genera un request independiente por tienda.</p>
+          <h2>1. Elige la cuenta y las marcas</h2>
+          <p>Buscamos el código de tienda del nombre del archivo en todas las marcas de la cuenta. Si falta o se repite, omitimos ese archivo.</p>
         </div>
-        <span class="production-pill">Producción · confirmación obligatoria</span>
+        <span id="automationModeBadge" class="production-pill simulating">Simulación · solo lectura</span>
       </div>
       <div class="automation-form-grid">
-        <label class="field"><span>Marca / cuenta SFTP</span><select id="automationAccountSelect"><option value="">Selecciona una marca…</option></select></label>
-        <label class="field"><span>Archivos a procesar</span><select id="automationFileMode"><option value="latest">El más reciente de cada tienda</option><option value="specific">Un archivo específico</option></select></label>
-        <label id="automationSpecificFileField" class="field hidden"><span>Archivo específico</span><select id="automationFileSelect"><option value="">Selecciona una cuenta…</option></select></label>
-        <label class="field"><span>Nuevo Activity ID</span><input id="automationActivityId" type="text" inputmode="numeric" maxlength="64" placeholder="Ej. 2026110101"><small>Se reutiliza entre tiendas. Si un archivo produce más de una actividad final, se bloqueará para evitar IDs ambiguos.</small></label>
+        <label class="field"><span>Cuenta SFTP</span><select id="automationAccountSelect"><option value="">Selecciona una cuenta…</option></select></label>
+        <div id="automationAccountSummary" class="scope-summary" role="status"></div>
+      </div>
+      <div id="automationBrands" class="brand-scope hidden"></div>
+      <div id="automationSteps" class="hidden">
+      <h2 class="flow-step">2. Elige los archivos</h2>
+      <div class="automation-form-grid file-mode-fields">
+        <label class="field"><span>Archivos del SFTP</span><select id="automationFileMode"><option value="latest">El más reciente de cada tienda</option><option value="specific">Un archivo específico</option></select></label>
+        <label id="automationSpecificFileField" class="field hidden"><span>Archivo específico</span><select id="automationFileSelect"><option value="">Selecciona un archivo…</option></select></label>
+        <button id="automationRefreshFiles" class="button subtle" type="button">Actualizar lista</button>
+      </div>
+      <div id="fileCoverage" class="file-coverage" role="status"></div>
+      <h2 class="flow-step">3. ¿Qué quieres hacer?</h2>
+      <div id="simulationChoice" class="mode-choices" role="group" aria-label="Modo de operación">
+        <label><input id="simulationOnly" type="radio" name="operationMode" checked><span><strong>Solo simular</strong><small>Revisa los archivos originales. No se guardan cambios ni se envían promociones.</small></span></label>
+        <label><input id="prepareChanges" type="radio" name="operationMode"><span><strong>Preparar cambios</strong><small>Elige qué modificar o enviar. Verás el alcance antes de confirmar en producción.</small></span></label>
       </div>
       <div class="automation-rule-row">
-        <fieldset class="automation-types"><legend>Tipo de promoción que se enviará</legend><label><input type="checkbox" value="2" checked> Tipo 2 · descuento porcentual</label><label><input type="checkbox" value="4"> Tipo 4 · compra N, recibe M</label><label><input type="checkbox" value="8"> Tipo 8 · cantidad a precio fijo</label></fieldset>
-        <fieldset class="automation-operations"><legend>Acciones de la operación</legend><label><input id="automationSendApi" type="checkbox" checked> Subir cada tienda a la API</label><label><input id="automationUpdateDates" type="checkbox"> Modificar vigencia dentro de los archivos</label><label><input id="automationWriteSftp" type="checkbox" disabled> Guardar los archivos editados directamente en el SFTP</label></fieldset>
+        <fieldset class="automation-types"><legend>Tipos de promoción</legend><label><input type="checkbox" value="2" checked> Tipo 2 · descuento porcentual</label><label><input type="checkbox" value="4"> Tipo 4 · compra N, recibe M</label><label><input type="checkbox" value="8"> Tipo 8 · cantidad a precio fijo</label></fieldset>
+        <fieldset id="automationOperations" class="automation-operations hidden"><legend>Acciones en producción</legend><label><input id="automationSendApi" type="checkbox"> Enviar promociones a DiDi</label><label><input id="automationUpdateDates" type="checkbox"> Ajustar vigencia para los tipos elegidos</label><label><input id="automationWriteSftp" type="checkbox" disabled> Guardar también la vigencia en los archivos del SFTP</label></fieldset>
       </div>
+      <label id="automationIdField" class="field hidden"><span>Nuevo Activity ID</span><input id="automationActivityId" type="text" inputmode="numeric" maxlength="64" placeholder="Ej. 2026110101"><small>Se usa el mismo ID en cada tienda. Si hay más de una actividad tras agrupar por tipo y vigencia, se bloquea esa tienda.</small></label>
       <div id="automationDateFields" class="automation-date-grid hidden">
         <label class="field"><span>Nueva fecha inicial <small>(opcional)</small></span><input id="automationStartDate" type="datetime-local" step="1"></label>
         <label class="field"><span>Nueva fecha final <small>(opcional)</small></span><input id="automationEndDate" type="datetime-local" step="1"></label>
         <p>Solo se sustituyen <code>startdate</code> y/o <code>enddate</code>. Antes de sobrescribir, se valida el archivo completo y se crea un respaldo remoto.</p>
       </div>
       <div class="automation-actions">
-        <button id="automationRefreshFiles" class="button subtle" type="button">Actualizar archivos</button>
-        <button id="automationPreviewButton" class="button primary" type="button" disabled>Preparar vista previa masiva</button>
+        <button id="automationPreviewButton" class="button primary" type="button" disabled>Simular operación</button>
         <span id="automationStatus" class="source-status">Selecciona una cuenta SFTP.</span>
       </div>
       <div id="automationPreviewPanel" class="automation-preview hidden">
         <div class="automation-summary-heading"><div><p class="eyebrow">RESULTADO DE LA PREPARACIÓN</p><h3 id="automationPreviewSummary">Sin resultados</h3><p id="automationAudit" class="field-hint"></p></div><div id="automationSummaryCards" class="automation-summary-cards"></div></div>
-        <div class="automation-table-wrap"><table><thead><tr><th>Archivo / tienda</th><th>Tipos detectados</th><th>Reglas aplicadas</th><th>Actividad final</th><th>Estado</th></tr></thead><tbody id="automationFileTable"></tbody></table></div>
+        <div id="brandResults" class="brand-results hidden">
+          <table aria-label="Resultados por marca">
+            <thead><tr><th>Marca</th><th>Archivos</th><th>Listos</th><th>Omitidos</th><th>Bloqueados</th><th>Promociones</th></tr></thead>
+            <tbody id="brandResultsBody"></tbody>
+          </table>
+        </div>
+        <div class="automation-table-wrap"><table><thead><tr><th>Marca, tienda y archivo</th><th>Tipos detectados</th><th>Reglas aplicadas</th><th>Actividad final</th><th>Estado</th></tr></thead><tbody id="automationFileTable"></tbody></table></div>
         <details class="automation-json"><summary>Ver ejemplos del JSON generado</summary><pre id="automationJsonPreview"></pre></details>
-        <div class="automation-confirmation">
-          <label><input id="automationConfirm" type="checkbox"> Confirmo la cuenta, los archivos, las fechas, los tipos, el Activity ID y las tiendas mostradas.</label>
+        <div id="automationConfirmation" class="automation-confirmation">
+          <label><input id="automationConfirm" type="checkbox"> Confirmo la cuenta, las marcas, los archivos, las fechas, los tipos, el Activity ID y las tiendas mostradas.</label>
           <button id="automationExecuteButton" class="button danger" type="button" disabled>Ejecutar operación</button>
         </div>
         <div id="automationResult" class="result hidden"></div>
+      </div>
       </div>
     </section>
 
@@ -270,10 +315,10 @@
 
     <section id="previewPanel" class="panel hidden" data-view-panel="prepare">
       <div class="panel-heading">
-        <div><p class="eyebrow">VISTA PREVIA GENERADA</p><h2>JSON listo para revisión</h2><p id="previewSummary"></p><p id="previewAudit" class="field-hint"></p></div>
+        <div><p class="eyebrow">VISTA PREVIA</p><h2>Revisa el envío</h2><p id="previewSummary"></p></div>
         <div id="idMapping" class="mapping"></div>
       </div>
-      <pre id="jsonPreview"></pre>
+      <details class="preview-data"><summary>Ver JSON y registro del envío</summary><p id="previewAudit" class="field-hint"></p><pre id="jsonPreview"></pre></details>
       <div class="sendbar">
         <label><input id="confirmSend" type="checkbox"> <span id="confirmSendText">Confirmo tienda, promociones, vigencia e identificadores.</span></label>
         <button id="sendButton" class="button danger" disabled>Enviar a producción</button>
@@ -360,12 +405,12 @@
       <article id="doc-flow" class="documentation-block">
         <div class="documentation-block-title"><span>01</span><div><h3>Flujo completo</h3><p>Del archivo al resultado de la API.</p></div></div>
         <ol class="flow-list">
-            <li><strong>Cargar</strong><span>Se elige la marca y se lee un archivo local o de su cuenta SFTP de promociones.</span></li>
+            <li><strong>Cargar</strong><span>Selecciona la cuenta SFTP. Si reúne varias marcas, elige una, varias o todas. Un archivo local puede usarse para todas las marcas elegidas.</span></li>
           <li><strong>Validar</strong><span>Se revisan columnas, tipos, fechas, identificadores, mecánicas y filas duplicadas.</span></li>
-          <li><strong>Seleccionar</strong><span>Se eligen las promociones y una, varias o todas las tiendas de la marca.</span></li>
+          <li><strong>Seleccionar</strong><span>Con un archivo del SFTP, se selecciona su tienda de origen. Puedes elegir otras tiendas de la misma marca. Si cambias el filtro de marcas, vuelve a cargar el archivo.</span></li>
           <li><strong>Transformar</strong><span>Opcionalmente se agrupan promociones y se cambian Activity ID o UPC.</span></li>
           <li><strong>Revisar</strong><span>Se genera el JSON exacto y se divide en lotes válidos antes de habilitar el envío.</span></li>
-          <li><strong>Enviar y consultar</strong><span>Cada tienda usa su token; consulta los Task IDs en la sección Seguimiento.</span></li>
+          <li><strong>Enviar y consultar</strong><span>Cada tienda usa su propio token. Consulta los Task ID en Seguimiento.</span></li>
         </ol>
         <aside class="documentation-callout"><strong>La vista previa es obligatoria.</strong> Cambiar la selección, los identificadores o el destino requiere generar una nueva antes de enviar.</aside>
       </article>
@@ -493,7 +538,7 @@
               <li>Los perfiles de marca aplican valores iniciales. Soriana usa UPC de manera predeterminada y los ajustes se conservan en este navegador.</li>
               <li>Cada tienda usa su propio token; un mismo token no puede reutilizarse entre destinos.</li>
               <li>Para varias tiendas, Tequila genera los tokens sin mostrarlos en la interfaz.</li>
-              <li>“Toda la marca” crea una solicitud independiente y autenticada para cada tienda.</li>
+              <li>“Todas las tiendas” prepara una solicitud por tienda dentro de las marcas seleccionadas. Un archivo del SFTP siempre se limita a su marca de origen.</li>
             </ul>
           </div>
           <div>
@@ -503,7 +548,7 @@
               <li>El límite de productos se aplica a toda la solicitud, no a cada promoción. Si una promoción no cabe completa, continúa con el mismo Activity ID en el siguiente lote.</li>
               <li>Un rechazo de una tienda no detiene las tiendas restantes.</li>
               <li>Los resultados se clasifican como aceptados, rechazados o desconocidos.</li>
-              <li>Al generar el JSON se guarda una auditoría local con el archivo y su hash, la selección, las tiendas, los cuerpos JSON exactos y un inventario de Activity IDs para revisar o detener. Después del envío se agregan las respuestas y los Task IDs, sin guardar tokens.</li>
+              <li>Al generar el JSON se guarda una auditoría en el servidor con el archivo y su hash, la selección, las tiendas, los cuerpos JSON exactos y un inventario de Activity IDs para revisar o detener. Después del envío se agregan las respuestas y los Task IDs, sin guardar tokens.</li>
             </ul>
           </div>
         </div>
@@ -532,8 +577,9 @@
       <article id="doc-automation" class="documentation-block">
         <div class="documentation-block-title"><span>08</span><div><h3>Operación SFTP por tienda</h3><p>Edición opcional y envío masivo con una sola vista previa.</p></div></div>
         <ol class="flow-list">
-          <li><strong>Elegir cuenta</strong><span>La cuenta fija la marca, las tiendas disponibles, el perfil de productos y las credenciales utilizadas.</span></li>
-          <li><strong>Elegir alcance</strong><span>“Más reciente” toma un solo archivo por <code>shopid</code>; “específico” procesa únicamente el archivo seleccionado.</span></li>
+          <li><strong>Elegir cuenta</strong><span>Si la cuenta es compartida, marca las cadenas que quieres procesar. Se omiten los archivos sin tienda identificada, con varias coincidencias o de otras marcas.</span></li>
+          <li><strong>Elegir alcance</strong><span>«Más reciente» toma un solo archivo por tienda. Si ese archivo está vacío o supera los 12 MB, se omite la tienda. «Específico» procesa únicamente el archivo elegido.</span></li>
+          <li><strong>Solo simular</strong><span>Todas las cuentas comienzan así. Se mantienen los ID y las vigencias originales. Para realizar una operación, elige «Preparar cambios», marca lo que quieres hacer y revisa una nueva vista previa.</span></li>
           <li><strong>Filtrar mecánica</strong><span>Solo se preparan los tipos 2, 4 u 8 seleccionados. La tabla indica su nombre, promociones y productos.</span></li>
           <li><strong>Aplicar reglas</strong><span>Para tipo 2 se omiten 0% y porcentajes fuera de 5–99. Los UPC duplicados idénticos se consolidan; una mecánica contradictoria bloquea esa tienda.</span></li>
           <li><strong>Asignar ID</strong><span>Las promociones con el mismo tipo y vigencia se agrupan. El Activity ID indicado se aplica únicamente cuando el archivo produce una sola actividad final.</span></li>
@@ -544,6 +590,6 @@
       </article>
     </section>
   </main>
-  <script src="./app.js" defer></script>
+  <script src="./app.js?v=accounts-1" defer></script>
 </body>
 </html>

@@ -13,7 +13,7 @@ function harness(mode: 'full' | 'delta', options: { fail?: boolean; reject?: boo
   const content = Buffer.from(options.content ?? '001234|Leche|||18||7||20');
   const rule = { id: 'rule', brandId: 'brand', applicationId: 'api', sftpApplicationId: 'sftp', maxFileAgeMinutes: 30, fileRegex: '\\.csv$', hasHeader: false, delimiter: '|', shopSource: 'filename', shopRegex: '(\\d{4})\\.csv$', mapping: { app_item_id: 'A', upc: 'A', item_name: 'B', activity_price: 'E', stock: 'G', price: 'I' }, active: true };
   const application = { id: 'api', country: 'MX', appId: 'app', appSecret: encrypt('api-secret', key) };
-  const sftpApplication = { id: 'sftp', brandId: 'brand', rootPath: '/upload' as string | null, host: 'example.test', port: 22, username: 'test', password: encrypt('sftp-secret', key) };
+  const sftpApplication = { id: 'sftp', brandId: 'brand', brandLinks: [] as { brandId: string }[], rootPath: '/upload' as string | null, host: 'example.test', port: 22, username: 'test', password: encrypt('sftp-secret', key) };
   const connections: any[] = [];
   const requests: any[] = [];
   const paths: { list: string[]; get: string[]; stat: string[] } = { list: [], get: [], stat: [] };
@@ -74,6 +74,23 @@ function harness(mode: 'full' | 'delta', options: { fail?: boolean; reject?: boo
   const processor = new SftpApiProcessor(prisma, { getOrThrow: () => key } as any, { acquire: async (app: string, shop: string, check: () => Promise<void>) => { await check(); limits.push(app + ':' + shop); return async () => { limits.push('cooldown'); }; } } as any);
   return { processor, prisma, run, rule, uploads, posts, application, sftpApplication, connections, requests, paths, files, records, limits };
 }
+
+test('a shop code used by two brands of the same SFTP cannot be uploaded', async () => {
+  const h = harness('full', { files: [
+    { name: 'mixed.csv', content: '0043|001|Pan|10|2\n0044|002|Agua|12|3' },
+  ] });
+  Object.assign(h.rule, { shopSource: 'column', mapping: { app_shop_id: 'A', app_item_id: 'B', upc: 'B', item_name: 'C', price: 'D', stock: 'E' } });
+  h.sftpApplication.brandLinks = [{ brandId: 'brand' }, { brandId: 'other' }];
+  h.prisma.shop.findMany = async ({ where }: any) => {
+    if (where.brandId === 'brand') return [{ appShopId: '0043' }, { appShopId: '0044' }];
+    assert.deepEqual(where.brandId, { in: ['other'] });
+    return [{ appShopId: '0044' }];
+  };
+  try {
+    await h.processor.process({ data: { runId: 'run' } } as any);
+    assert.deepEqual(h.uploads.map(u => u.shopId), ['0043']);
+  } finally { mock.restoreAll(); }
+});
 
 for (const mode of ['full', 'delta'] as const) {
   test(`${mode}: skip unregistered filename IDs before download, registration and auth`, async () => {

@@ -1,0 +1,88 @@
+.sftp-applications .page-header,
+.sftp-account-search,
+.sftp-account-search > div,
+.sftp-account-tags,
+.sftp-account-actions > div,
+.sftp-notice,
+.sftp-picker-header,
+.sftp-brand-pages,
+.sftp-purpose-picker > div { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.sftp-account-search { padding: 15px 16px; border-bottom: 1px solid var(--border); gap: 16px; }
+.sftp-account-search .form-input { flex: 1 1 300px; max-width: 470px; }
+.sftp-account-search > div { background: var(--surface-hover); gap: 3px; padding: 3px; border-radius: 9px; }
+.sftp-account-search > span { color: var(--text-muted); font-size: .78rem; margin-left: auto; }
+.sftp-account-search button, .sftp-notice button, .sftp-text-button {
+  background: transparent; border: 0; cursor: pointer; font: inherit; color: var(--text-secondary);
+}
+.sftp-account-search button { padding: 7px 12px; font-size: .76rem; font-weight: 650; border-radius: 7px; }
+.sftp-account-search button[aria-pressed=true] { background: var(--surface); color: var(--link); box-shadow: var(--shadow-sm); }
+.sftp-account-search button:hover, .sftp-text-button:hover { text-decoration: underline; }
+.sftp-text-button { font-size: .75rem; color: var(--link); font-weight: 600; }
+.sftp-text-button:disabled { opacity: .55; cursor: default; }
+.sftp-text-button.is-danger { color: var(--red-text); }
+.sftp-account-scroll { overflow-x: auto; }
+.sftp-account-scroll td { min-width: 150px; overflow-wrap: anywhere; }
+.sftp-account-scroll td:nth-child(2) { min-width: 195px; }
+.sftp-account-scroll td:nth-child(4) { min-width: 185px; }
+.sftp-account-scroll small, .sftp-linked-list summary span, .sftp-brand-label small, .sftp-picker-header small {
+  display: block; margin-top: 3px; font-size: .74rem; line-height: 1.5; font-weight: 400; color: var(--text-muted);
+}
+.sftp-account-tags { margin-top: 6px; gap: 6px; }
+.sftp-account-tags > span:first-child { border-radius: 5px; padding: 2px 6px; font-size: .7rem; font-weight: 600; }
+.sftp-account-tags .catalog { color: var(--blue-text); background: var(--blue-bg); }
+.sftp-account-tags .promotions { color: var(--purple-text); background: var(--purple-bg); }
+.sftp-linked-list summary { cursor: pointer; font-weight: 600; }
+.sftp-linked-list summary::marker { color: var(--accent); }
+.sftp-linked-list[open] summary span { display: none; }
+.sftp-linked-list ul { padding: 0; margin-top: 5px; list-style: none; max-height: 255px; overflow-y: auto; }
+.sftp-linked-list li { font-size: .78rem; padding: 6px 0; border-top: 1px solid var(--border); }
+.sftp-conflict { display: inline-block; border-radius: 6px; padding: 4px 7px; margin-top: 6px; font-size: .75rem; }
+.sftp-account-actions { width: max-content; }
+.sftp-account-actions > .btn { color: var(--link); border-color: var(--border-strong); padding: 6px 12px; }
+.sftp-account-actions > div { margin-top: 6px; }
+.sftp-account-actions .sftp-text-button { font-size: .71rem; }
+.sftp-account-actions .sftp-text-button:not(.is-danger) { color: var(--text-secondary); }
+.sftp-notice, .sftp-editor-warning { padding: 10px 14px; border-radius: var(--radius-md); font-size: .8rem; line-height: 1.4; }
+.sftp-notice { margin-bottom: 12px; color: var(--green-text); background: var(--green-bg); justify-content: space-between; }
+.sftp-notice button { font-size: 1.1rem; padding: 0 4px; }
+.sftp-notice.has-warning, .sftp-conflict, .sftp-editor-warning { color: var(--amber-text); background: var(--amber-bg); }
+
+.modal.sftp-editor { display: flex; flex-direction: column; max-width: 570px; overflow: hidden; }
+.modal--wide.sftp-editor { max-width: 960px; }
+.sftp-editor .modal-header { margin-bottom: 14px; overflow-wrap: anywhere; }
+.sftp-editor .modal-footer { margin-top: 14px; }
+.sftp-editor .error-banner, .sftp-editor-warning { margin: 8px 0 0; }
+.sftp-editor-body { overflow-y: auto; padding: 4px; }
+.sftp-editor-fields, .sftp-purpose-picker { padding: 0; min-width: 0; border: none; }
+.sftp-editor-fields .form-check { font-size: .85rem; margin-bottom: 10px; }
+.sftp-purpose-picker label { display: flex; align-items: center; gap: 7px; padding: 8px 12px; font-size: .82rem;
+  font-weight: 600; border: 1px solid var(--border-strong); border-radius: var(--radius-md); cursor: pointer; }
+.sftp-editor input { accent-color: var(--accent); }
+.sftp-purpose-picker label:has(input:checked) { border-color: var(--accent); color: var(--link); background: var(--surface-selected); }
+.sftp-association-note { font-size: .79rem; line-height: 1.5; color: var(--text-secondary); margin: 10px 0 16px; }
+.sftp-brand-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.sftp-brand-grid section { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
+.sftp-picker-header, .sftp-brand-pages { justify-content: space-between; padding: 12px 14px; font-size: .85rem; }
+.sftp-picker-header label { font-weight: 650; }
+.sftp-picker-header small { margin: 0; }
+.sftp-search-wrap, .sftp-links-total { margin: 0 14px 12px; }
+.sftp-links-total { display: flex; align-items: center; background: var(--surface-2); padding: 8px 10px;
+  border-radius: var(--radius-md); font-size: .83rem; min-height: 35px; font-weight: 600; }
+.sftp-brand-list { flex: 1 1 auto; min-height: 100px; max-height: min(37vh, 370px); overflow-y: auto; border-top: 1px solid var(--border); }
+.sftp-brand-list p { color: var(--text-muted); padding: 16px; font-size: .8rem; line-height: 1.55; }
+.sftp-brand-list > label, .sftp-brand-list > div { display: flex; padding: 9px 14px; align-items: center; gap: 12px; }
+.sftp-brand-list > :not(:last-child) { border-bottom: 1px solid var(--border); }
+.sftp-brand-list > label { cursor: pointer; }
+.sftp-brand-list > label:hover { background: var(--surface-hover); }
+.sftp-brand-list > label.is-linked { background: var(--surface-selected); }
+.sftp-brand-list input { width: 16px; height: 16px; flex-shrink: 0; }
+.sftp-brand-label { flex: 1; font-size: .82rem; overflow-wrap: anywhere; }
+.sftp-brand-label small { margin-top: 1px; }
+.sftp-brand-pages { border-top: 1px solid var(--border); }
+@media (max-width: 735px) {
+  .modal.sftp-editor { padding: 14px; }
+  .sftp-editor .form-row, .sftp-brand-grid { grid-template-columns: 1fr; gap: 6px; }
+  .sftp-brand-list { max-height: 215px; }
+  .sftp-account-search, .sftp-account-search > div { gap: 6px; }
+  .sftp-account-search button { font-size: .72rem; padding: 7px; }
+}

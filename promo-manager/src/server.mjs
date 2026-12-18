@@ -9,6 +9,8 @@ import { analyzePromotionDataset, DIAGNOSTIC_RULES } from './diagnostics.mjs';
 import { buildPlan, normalizeConfig, replacePlannedActivityIds, replacePlannedItemIds } from './planner.mjs';
 import { parseJsonPreservingLargeIntegers, uploadJobs } from './uploader.mjs';
 import { createSorianaSftp } from './soriana-sftp.mjs';
+import { readBrandLinks } from './brand-links.mjs';
+import { brandsOf, selectedBrands, scopeFiles, verifySourceStore } from './brand-scope.mjs';
 import { automationTypeSummary, normalizeAutomationDates, prepareDatasetForAutomation, rewritePromotionDates } from './sftp-automation.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -114,8 +116,9 @@ function storesForAccount(availableStores, accountId) {
   return id ? availableStores.filter(store => store.sftpAccountId === id) : availableStores;
 }
 
-function requireStores(ids, destinationMode, availableStores = config.stores, accountId = '') {
-  const scopedStores = storesForAccount(availableStores, accountId);
+function requireStores(ids, destinationMode, availableStores, accountId, brands) {
+  const scopedStores = storesForAccount(availableStores, accountId)
+    .filter(store => !brands.size || brands.has(store.brandId));
   if (accountId && !scopedStores.length) throw new Error('La marca seleccionada no tiene tiendas configuradas.');
   if (destinationMode === 'all') return [...scopedStores];
   const requested = Array.isArray(ids)
@@ -164,15 +167,22 @@ function buildRuntimeStores(accounts, legacyRemoteStores = []) {
   for (const account of accounts) {
     const accountId = String(account?.id ?? '').trim();
     if (!accountId) continue;
-    const isSoriana = /soriana/i.test(`${account.name ?? ''} ${account.brandName ?? ''}`);
+    const brands = new Map(brandsOf(account).map(brand => [brand.brandId, brand.brandName]));
+    const sharedAccount = brands.size > 1 || Boolean(account.strictScope);
+    const isSoriana = !sharedAccount && /soriana/i.test(`${account.name ?? ''} ${account.brandName ?? ''}`);
     let remoteStores = Array.isArray(account.stores) ? account.stores : [];
-    if (!remoteStores.length && isSoriana && legacyRemoteStores.length) remoteStores = legacyRemoteStores;
-    if (!remoteStores.length && isSoriana) remoteStores = config.stores;
-    const hash = accountHash(accountId);
+    if (!remoteStores.length && isSoriana && !account.managedLinks) {
+      remoteStores = legacyRemoteStores.length ? legacyRemoteStores : config.stores;
+    }
     for (const remote of remoteStores) {
       const appShopId = String(remote?.appShopId ?? '').trim();
       if (!/^[A-Za-z0-9]{1,64}$/.test(appShopId)) continue;
       const shopId = String(remote?.shopId ?? '').trim();
+      const brandId = String(sharedAccount ? remote.brandId ?? '' : account.brandId ?? '').trim();
+      if (sharedAccount && (!brands.has(brandId) || !shopId)) {
+        throw new Error('Una tienda del catálogo compartido no tiene marca o Shop ID verificable.');
+      }
+      const hash = accountHash(sharedAccount ? JSON.stringify([accountId, brandId, shopId]) : accountId);
       const base = isSoriana ? (baseByShopId.get(shopId) ?? baseByAppShopId.get(appShopId)) : null;
       let id = base?.id ?? `brand_${hash}_${appShopId}`;
       if (seenIds.has(id)) id = `brand_${hash}_${appShopId}`;
@@ -191,22 +201,18 @@ function buildRuntimeStores(accounts, legacyRemoteStores = []) {
         includeActivityIds: base?.includeActivityIds ?? [],
         excludeActivityIds: base?.excludeActivityIds ?? [],
         sftpAccountId: accountId,
-        brandId: String(account?.brandId ?? '').trim(),
-        brandName: String(account?.brandName ?? '').trim() || String(account?.name ?? accountId),
+        sharedAccount, brandId,
+        brandName: brands.get(brandId) || String(account?.brandName ?? '').trim() || String(account?.name ?? accountId),
       });
     }
   }
-  if (!stores.length) {
-    const fallback = accounts.find(account => /soriana/i.test(account?.name ?? '')) ?? accounts[0];
-    const accountId = String(fallback?.id ?? 'soriana');
-    return config.stores.map(store => ({
-      ...store,
-      sftpAccountId: accountId,
-      brandId: String(fallback?.brandId ?? ''),
-      brandName: String(fallback?.brandName ?? fallback?.name ?? 'Soriana'),
-    }));
-  }
   return stores;
+}
+
+function catalogConfig(accounts, legacyRemoteStores = []) {
+  const stores = buildRuntimeStores(accounts, legacyRemoteStores);
+  const byAccount = new Map(accounts.map(account => [String(account.id), account]));
+  return { ...config, stores, byAccount };
 }
 
 function resolveDuplicateItems(dataset, selections, selectedActivityIds, selectedTypes, defaultAction, activityActionsInput) {
@@ -334,14 +340,25 @@ function resolveUnsupportedPercentages(dataset, policyInput, selectedActivityIds
 }
 
 function makePlan(session, body, runtimeConfig = config) {
-  if (runtimeConfig.stores.some(store => store.sftpAccountId) && !String(body.sftpAccountId ?? '').trim()) {
+  const accountId = String(body.sftpAccountId ?? '').trim();
+  if (runtimeConfig.byAccount && !accountId) {
     throw new Error('Selecciona la marca / cuenta SFTP antes de elegir las tiendas destino.');
+  }
+  const account = runtimeConfig.byAccount?.get(accountId);
+  if (runtimeConfig.byAccount && !account) throw new Error('La cuenta SFTP seleccionada ya no está disponible.');
+  if (account?.managedLinks && !brandsOf(account).length) throw new Error('Vincula una marca en Aplicaciones SFTP antes de continuar.');
+  const brands = selectedBrands(account, body.brandIds);
+  if (session.sourceAccountId && session.sourceAccountId !== accountId) {
+    throw new Error('La cuenta destino no coincide con la cuenta SFTP del archivo.');
+  }
+  if (session.sourceBrandId && (brands.size !== 1 || !brands.has(session.sourceBrandId))) {
+    throw new Error('El archivo SFTP solo se puede aplicar a su marca de origen.');
   }
   const stores = requireStores(
     body.storeIds ?? (body.storeId ? [body.storeId] : []),
     body.destinationMode,
     runtimeConfig.stores,
-    body.sftpAccountId,
+    accountId, brands,
   );
   const activityIds = Array.isArray(body.activityIds)
     ? [...new Set(body.activityIds.map(String).map(value => value.trim()).filter(Boolean))]
@@ -387,6 +404,7 @@ function makePlan(session, body, runtimeConfig = config) {
     appItemIdType,
     groupSameTypeAndValidity: body.groupSameTypeAndValidity === true,
   });
+  if (brands.size) plan.selection.brandIds = [...brands];
   plan.selection.duplicateItemResolution = { mappings: duplicateResolution.resolutions };
   plan.selection.zeroDiscountResolution = zeroDiscountResolution.resolution;
   plan.selection.unsupportedPercentageResolution = unsupportedPercentageResolution.resolution;
@@ -413,7 +431,10 @@ function resolveToken(store, supplied) {
 }
 
 async function resolveTokens(stores, supplied, provider, onProgress = null) {
-  if (stores.length === 1) {
+  if (stores.some(store => store.sharedAccount) && typeof supplied === 'string' && supplied.trim()) {
+    throw new Error('Las cuentas compartidas requieren la autenticación de cada tienda. No uses un token manual.');
+  }
+  if (stores.length === 1 && !stores[0].sharedAccount) {
     const store = stores[0];
     const provided = typeof supplied === 'string' ? supplied.trim() : '';
     const configured = (process.env[store.authTokenEnv] ?? '').trim();
@@ -797,7 +818,7 @@ async function recordAuditError(preview, phase, error) {
   await updateAuditManifest(preview, { status: 'error', lastError: detail });
 }
 
-async function loadDatasetFromBuffer(fileNameInput, buffer, options = {}) {
+async function loadDatasetFromBuffer(fileNameInput, buffer, options = {}, sourceAccountId = '') {
   const fileName = path.basename(String(fileNameInput ?? ''));
   const extension = path.extname(fileName).toLowerCase();
   if (!allowedExtensions.has(extension)) throw new Error('Usa un archivo CSV, TXT, TSV, XLSX o XLS.');
@@ -811,6 +832,7 @@ async function loadDatasetFromBuffer(fileNameInput, buffer, options = {}) {
       fileName,
       encoding: options.encoding ?? 'utf-8',
       moneyUnit: options.moneyUnit ?? config.defaults.moneyUnit,
+      rfpDates: sourceAccountId === 'RFPPromoProd',
     });
     return { fileName, dataset };
   } finally {
@@ -818,16 +840,17 @@ async function loadDatasetFromBuffer(fileNameInput, buffer, options = {}) {
   }
 }
 
-async function parseUploadBuffer(fileNameInput, buffer, options = {}) {
-  const { fileName, dataset } = await loadDatasetFromBuffer(fileNameInput, buffer, options);
+async function parseUploadBuffer(fileNameInput, buffer, options = {}, source = {}) {
+  const { fileName, dataset } = await loadDatasetFromBuffer(fileNameInput, buffer, options, source.sourceAccountId);
+  if (source.sourceBrandId) verifySourceStore(dataset, source);
   const id = randomUUID();
   sessions.set(id, {
-    id, fileName, dataset, createdAt: new Date().toISOString(),
+    id, fileName, dataset, ...source, createdAt: new Date().toISOString(),
     sha256: createHash('sha256').update(buffer).digest('hex'),
   });
   prune(sessions, MAX_SESSIONS);
   return {
-    sessionId: id,
+    sessionId: id, ...source,
     fileName,
     sha256: sessions.get(id).sha256,
     stats: dataset.stats,
@@ -866,6 +889,15 @@ async function serveStatic(requestPath, response) {
 function promotionBrandGroups(accounts) {
   const groups = new Map();
   for (const account of accounts) {
+    const brands = brandsOf(account);
+    if (brands.length > 1) {
+      for (const brand of brands) {
+        const key = `id:${brand.brandId}`;
+        if (!groups.has(key)) groups.set(key, { ...brand, accounts: [] });
+        groups.get(key).accounts.push(account);
+      }
+      continue;
+    }
     const brandId = String(account?.brandId ?? '').trim();
     const brandName = String(account?.brandName ?? '').trim()
       || String(account?.name ?? account?.id ?? '').trim()
@@ -885,6 +917,9 @@ function diagnosticFileOrder(left, right) {
 
 function diagnosticStoreForFile(account, file) {
   const sourceShopId = String(file.sourceShopId ?? '');
+  if (file.sourceStoreId) return account.stores.find(store =>
+    String(store.brandId) === file.brandId && String(store.appShopId) === sourceShopId
+  );
   return (account.stores ?? []).find(store =>
     String(store.appShopId ?? '') === sourceShopId || String(store.shopId ?? '') === sourceShopId
   );
@@ -915,12 +950,16 @@ function diagnosticSampleOptions(candidates) {
   return options;
 }
 
-async function diagnosePromotionBrand(group, { sorianaSftp, force, now, selection = null }) {
+async function diagnosePromotionBrand(group, { sorianaSftp, force, now, selection = null, listings = new Map() }) {
   const candidates = [];
   const listingErrors = [];
   for (const account of group.accounts) {
     try {
-      const files = await sorianaSftp.listFiles({ force, accountId: account.id });
+      if (!listings.has(account.id)) listings.set(account.id, sorianaSftp.listFiles({ force, accountId: account.id }));
+      let files = await listings.get(account.id);
+      if (brandsOf(account).length > 1) {
+        files = scopeFiles(account, buildRuntimeStores([account]), files, new Set([group.brandId])).files;
+      }
       for (const file of files) if (file.loadable) candidates.push({ account, file });
     } catch (error) {
       listingErrors.push(`${account.name ?? account.id}: ${safeMessage(error)}`);
@@ -972,12 +1011,12 @@ async function diagnosePromotionBrand(group, { sorianaSftp, force, now, selectio
   let loaded;
   let encoding = 'utf-8';
   try {
-    loaded = await loadDatasetFromBuffer(remote.fileName, remote.buffer, { encoding });
+    loaded = await loadDatasetFromBuffer(remote.fileName, remote.buffer, { encoding }, account.id);
   } catch (error) {
     if (/no usa utf-8/i.test(safeMessage(error))) {
       try {
         encoding = 'windows-1252';
-        loaded = await loadDatasetFromBuffer(remote.fileName, remote.buffer, { encoding });
+        loaded = await loadDatasetFromBuffer(remote.fileName, remote.buffer, { encoding }, account.id);
       } catch (fallbackError) {
         error = fallbackError;
       }
@@ -1043,23 +1082,28 @@ function automationFileOrder(left, right) {
   return rightDate.localeCompare(leftDate) || String(right.name).localeCompare(String(left.name));
 }
 
+function latestFilesByStore(files) {
+  const byStore = new Map();
+  for (const file of files) {
+    const code = String(file.sourceShopId ?? '').trim();
+    if (!code) continue;
+    const previous = byStore.get(code);
+    if (!previous || automationFileOrder(file, previous) < 0) byStore.set(code, file);
+  }
+  return [...byStore.values()].sort(automationFileOrder);
+}
+
 function selectAutomationFiles(files, mode, requestedFileName) {
-  const available = files.filter(file => file.loadable).sort(automationFileOrder);
   if (mode === 'specific') {
     const fileName = String(requestedFileName ?? '').trim();
-    const selected = available.find(file => file.name === fileName);
+    const selected = files.find(file => file.name === fileName && file.loadable);
     if (!selected) throw new Error('El archivo específico ya no está disponible o no es cargable.');
     return [selected];
   }
   if (mode !== 'latest') throw new Error('El alcance debe ser el archivo más reciente por tienda o un archivo específico.');
-  const seen = new Set();
-  const selected = [];
-  for (const file of available) {
-    const sourceShopId = String(file.sourceShopId ?? '').trim();
-    if (!sourceShopId || seen.has(sourceShopId)) continue;
-    seen.add(sourceShopId);
-    selected.push(file);
-  }
+  // Decide recency independently of file size. An unavailable update must not
+  // silently roll a store back to the promotions in an older file.
+  const selected = latestFilesByStore(files);
   if (!selected.length) throw new Error('No se encontraron archivos recientes identificables por tienda.');
   if (selected.length > 1000) throw new Error('La cuenta contiene más de 1000 tiendas; reduce el alcance antes de preparar la operación.');
   return selected;
@@ -1067,6 +1111,7 @@ function selectAutomationFiles(files, mode, requestedFileName) {
 
 async function downloadAutomationFiles(provider, accountId, files) {
   const downloaded = new Map();
+  if (!files.length) return downloaded;
   if (typeof provider.downloadMany === 'function') {
     try {
       const remotes = await provider.downloadMany(files.map(file => file.name), { accountId });
@@ -1087,12 +1132,12 @@ async function downloadAutomationFiles(provider, accountId, files) {
   return downloaded;
 }
 
-async function loadAutomationDataset(fileName, buffer) {
+async function loadAutomationDataset(fileName, buffer, accountId) {
   try {
-    return { ...(await loadDatasetFromBuffer(fileName, buffer, { encoding: 'utf-8' })), encoding: 'utf-8' };
+    return { ...(await loadDatasetFromBuffer(fileName, buffer, { encoding: 'utf-8' }, accountId)), encoding: 'utf-8' };
   } catch (error) {
     if (!/no usa utf-8/i.test(safeMessage(error))) throw error;
-    return { ...(await loadDatasetFromBuffer(fileName, buffer, { encoding: 'windows-1252' })), encoding: 'windows-1252' };
+    return { ...(await loadDatasetFromBuffer(fileName, buffer, { encoding: 'windows-1252' }, accountId)), encoding: 'windows-1252' };
   }
 }
 
@@ -1104,6 +1149,8 @@ function automationStore(accountId, sourceShopId, availableStores) {
 function automationEntryView(entry) {
   return {
     fileName: entry.file.name,
+    brandId: entry.store?.brandId ?? entry.file.brandId ?? '',
+    brandName: entry.store?.brandName ?? entry.file.brandName ?? '',
     sourceShopId: entry.sourceShopId ?? String(entry.file.sourceShopId ?? ''),
     fileTimestamp: entry.file.fileTimestamp ?? null,
     modifiedAt: entry.file.modifiedAt ?? null,
@@ -1132,7 +1179,7 @@ function automationEntryView(entry) {
 }
 
 function combinedAutomationPlan(entries, selection) {
-  const planned = entries.filter(entry => entry.sendEligible && entry.plan);
+  const planned = entries.filter(entry => entry.plan);
   const jobs = planned.flatMap(entry => entry.plan.jobs);
   return {
     jobs,
@@ -1161,22 +1208,35 @@ async function prepareSftpAutomation({ body, provider, runtimeConfig, auditRoot 
   const fileMode = String(body.fileMode ?? 'latest');
   const types = Array.isArray(body.types) ? [...new Set(body.types.map(Number))] : [];
   if (!types.length || types.some(type => ![2, 4, 8].includes(type))) throw new Error('Selecciona tipo 2, 4 u 8.');
+  const simulationOnly = body.simulationOnly === true;
+  if (simulationOnly && (body.writeSftp || body.updateDates || body.sendApi)) {
+    throw new Error('La simulación no admite editar fechas, escribir en SFTP ni enviar promociones.');
+  }
   const updateDates = body.updateDates === true;
   const dates = updateDates ? normalizeAutomationDates(body) : { startDate: null, endDate: null };
   if (updateDates && !dates.startDate && !dates.endDate) throw new Error('Indica al menos una fecha para modificar la vigencia.');
   const writeSftp = body.writeSftp === true;
-  const sendApi = body.sendApi !== false;
-  if (!writeSftp && !sendApi) throw new Error('Selecciona editar el SFTP, enviar a la API o ambas operaciones.');
+  const sendApi = !simulationOnly && body.sendApi !== false;
+  if (!simulationOnly && !writeSftp && !sendApi) throw new Error('Selecciona editar el SFTP, enviar a la API o ambas operaciones.');
   if (writeSftp && !updateDates) throw new Error('Para editar el SFTP debes activar el cambio de vigencia.');
   const newActivityId = String(body.newActivityId ?? '').trim();
   if (sendApi && !/^\d{1,64}$/.test(newActivityId)) throw new Error('El nuevo Activity ID debe contener entre 1 y 64 dígitos.');
-  const files = selectAutomationFiles(
-    await provider.listFiles({ force: body.refresh === true, accountId }),
-    fileMode,
-    body.fileName,
-  );
-  const downloads = await downloadAutomationFiles(provider, accountId, files);
+  const brands = selectedBrands(account, body.brandIds);
+  if (account.managedLinks && !brandsOf(account).length) throw new Error('Vincula una marca en Aplicaciones SFTP antes de continuar.');
+  const shared = brandsOf(account).length > 1 || account.strictScope;
+  // Match against the same snapshot that will be used to build the payload.
+  if (shared) runtimeConfig = catalogConfig([account]);
+  const listing = scopeFiles(account, runtimeConfig.stores,
+    await provider.listFiles({ force: body.refresh === true, accountId }), brands);
+  const files = selectAutomationFiles(listing.files, fileMode, body.fileName);
+  const byStoreId = new Map(runtimeConfig.stores.map(store => [store.id, store]));
+  const downloads = await downloadAutomationFiles(provider, accountId, files.filter(file => file.loadable));
   const entries = await mapWithConcurrency(files, 4, async file => {
+    if (!file.loadable) return {
+      file, store: byStoreId.get(file.sourceStoreId), status: 'skipped',
+      message: 'El archivo más reciente está vacío o supera 12 MB. No se usó una versión anterior.',
+      writeEligible: false, sendEligible: false,
+    };
     const downloaded = downloads.get(file.name);
     if (!downloaded?.remote) return { file, status: 'blocked', message: safeMessage(downloaded?.error ?? 'No se pudo descargar el archivo.') };
     const originalBuffer = downloaded.remote.buffer;
@@ -1190,16 +1250,16 @@ async function prepareSftpAutomation({ body, provider, runtimeConfig, auditRoot 
       let rewritten;
       if (updateDates) {
         try {
-          rewritten = rewritePromotionDates(originalBuffer, file.name, { ...dates, encoding });
+          rewritten = rewritePromotionDates(originalBuffer, file.name, { ...dates, encoding, types });
         } catch (error) {
           if (!/no se pudo leer usando utf-8/i.test(safeMessage(error))) throw error;
           encoding = 'windows-1252';
-          rewritten = rewritePromotionDates(originalBuffer, file.name, { ...dates, encoding });
+          rewritten = rewritePromotionDates(originalBuffer, file.name, { ...dates, encoding, types });
         }
       } else {
         rewritten = { buffer: originalBuffer, changedRows: 0, encoding };
       }
-      const loaded = await loadAutomationDataset(file.name, rewritten.buffer);
+      const loaded = await loadAutomationDataset(file.name, rewritten.buffer, accountId);
       encoding = loaded.encoding;
       const sourceShops = loaded.dataset.stats.sourceShops ?? [];
       if (sourceShops.length !== 1) throw new Error(`El archivo contiene ${sourceShops.length} tiendas origen; se requiere exactamente una.`);
@@ -1207,33 +1267,37 @@ async function prepareSftpAutomation({ body, provider, runtimeConfig, auditRoot 
       if (file.sourceShopId && String(file.sourceShopId) !== sourceShopId) {
         throw new Error(`El nombre identifica la tienda ${file.sourceShopId}, pero el contenido usa ${sourceShopId}.`);
       }
-      const store = automationStore(accountId, sourceShopId, runtimeConfig.stores);
+      const store = shared ? byStoreId.get(file.sourceStoreId) : automationStore(accountId, sourceShopId, runtimeConfig.stores);
       if (!store) throw new Error(`La tienda ${sourceShopId} no está vinculada a la marca seleccionada.`);
       const prepared = prepareDatasetForAutomation(loaded.dataset, types);
-      const writeEligible = writeSftp && updateDates;
-      if (!prepared.dataset.promotions.length) {
+      const normalizedDates = loaded.dataset.warnings.filter(item => item.code === 'RFP_DATE_SEPARATOR').length;
+      if (normalizedDates) prepared.rules.normalizedDates = normalizedDates;
+      const matched = prepared.dataset.promotions.length > 0;
+      const writeEligible = writeSftp && updateDates && matched && rewritten.changedRows > 0;
+      if (!matched || (!writeEligible && !sendApi && !simulationOnly)) {
         return {
           file, sourceShopId, store, originalBuffer, editedBuffer: rewritten.buffer,
           originalSha256, editedSha256: createHash('sha256').update(rewritten.buffer).digest('hex'),
           changedRows: rewritten.changedRows, encoding, types: [], rules: prepared.rules,
-          writeEligible, sendEligible: false,
-          status: writeEligible ? 'ready' : 'skipped',
-          message: `No contiene promociones de tipo ${types.join(', ')}.`,
+          writeEligible: false, sendEligible: false, status: 'skipped',
+          message: matched ? 'La vigencia ya coincide. No se modificará el archivo.'
+            : `No contiene promociones de tipo ${types.join(', ')}.`,
         };
       }
       let plan = null;
-      if (sendApi) {
+      if (sendApi || simulationOnly) {
         const activityIds = [...new Set(prepared.dataset.promotions.map(promotion => String(promotion.payload.activity_id)))];
         ({ plan } = makePlan({ dataset: prepared.dataset }, {
           sftpAccountId: accountId,
+          brandIds: shared ? [store.brandId] : undefined,
           destinationMode: 'selected',
           storeIds: [store.id],
           activityIds,
           types,
           activityAction: 1,
           appItemIdType: store.appItemIdType,
-          groupSameTypeAndValidity: true,
-          idMode: 'manual',
+          groupSameTypeAndValidity: !simulationOnly,
+          idMode: simulationOnly ? 'keep' : 'manual',
           newActivityId,
         }, runtimeConfig));
       }
@@ -1242,26 +1306,51 @@ async function prepareSftpAutomation({ body, provider, runtimeConfig, auditRoot 
         originalSha256, editedSha256: createHash('sha256').update(rewritten.buffer).digest('hex'),
         changedRows: rewritten.changedRows, encoding,
         types: automationTypeSummary(prepared.dataset), rules: prepared.rules, plan,
-        writeEligible, sendEligible: Boolean(plan), status: 'ready', message: '',
+        writeEligible, sendEligible: sendApi && Boolean(plan), status: 'ready', message: '',
       };
     } catch (error) {
+      if (error.code === 'EMPTY_PROMOTIONS') {
+        return { file, store: byStoreId.get(file.sourceStoreId), originalSha256, status: 'skipped',
+          message: 'Archivo sin promociones.', writeEligible: false, sendEligible: false };
+      }
       return { file, originalBuffer, originalSha256, status: 'blocked', message: safeMessage(error), writeEligible: false, sendEligible: false };
     }
   });
   const ready = entries.filter(entry => entry.status === 'ready');
   const selection = {
-    mode: 'sftp_automation', accountId, accountName: account.name, fileMode,
+    mode: 'sftp_automation', accountId, accountName: account.name, fileMode, simulationOnly,
+    brandIds: [...brands], excluded: listing.excluded,
     types, newActivityId: sendApi ? newActivityId : null,
     dates, operations: { writeSftp, sendApi },
     rules: {
       mostRecentFilePerStore: fileMode === 'latest',
-      groupSameTypeAndValidity: true,
+      groupSameTypeAndValidity: !simulationOnly,
       omitZeroPercent: true,
       omitPercentOutsideFiveToNinetyNine: true,
       blockConflictingDuplicateUpc: true,
     },
   };
   const plan = combinedAutomationPlan(entries, selection);
+  const fileViews = entries.map(automationEntryView);
+  const summary = {
+    selectedFiles: entries.length, readyFiles: ready.length,
+    blockedFiles: entries.filter(entry => entry.status === 'blocked').length,
+    skippedFiles: entries.filter(entry => entry.status === 'skipped').length,
+    filesToEdit: entries.filter(entry => entry.writeEligible).length,
+    storesToSend: entries.filter(entry => entry.sendEligible).length,
+  };
+  const samples = shared
+    ? [...new Map(plan.jobs.map(job => [job.store.brandId, job])).values()]
+    : plan.jobs.slice(0, 3);
+  const samplePayloads = samples.map(job => ({ store: auditStore(job.store), batchNumber: job.batchNumber, payload: job.payload }));
+  // A simulation never obtains a preview ID, enters the executable registry or
+  // writes an upload audit. The sample tokens remain placeholders.
+  if (simulationOnly) {
+    return {
+      simulationOnly, executable: false, selection, summary, excluded: listing.excluded,
+      files: fileViews, totals: plan.totals, samplePayloads,
+    };
+  }
   const stores = [...new Map(entries.filter(entry => entry.sendEligible).map(entry => [entry.store.id, entry.store])).values()];
   const createdAt = new Date().toISOString();
   const id = randomUUID();
@@ -1276,20 +1365,10 @@ async function prepareSftpAutomation({ body, provider, runtimeConfig, auditRoot 
       warnings: [], promotions: [],
     },
   };
-  const preview = { id, sessionId: session.id, plan, stores, createdAt, attempted: false, entries, selection };
+  const preview = { id, sessionId: session.id, plan, stores, createdAt, attempted: false, entries, selection, revision: provider.linkRevision };
   preview.audit = await createPreviewAudit(preview, session, auditRoot, accountId);
-  const fileViews = entries.map(automationEntryView);
   preview.audit.manifest.automation = {
-    ...selection,
-    summary: {
-      selectedFiles: entries.length,
-      readyFiles: ready.length,
-      blockedFiles: entries.filter(entry => entry.status === 'blocked').length,
-      skippedFiles: entries.filter(entry => entry.status === 'skipped').length,
-      filesToEdit: entries.filter(entry => entry.writeEligible).length,
-      storesToSend: entries.filter(entry => entry.sendEligible).length,
-    },
-    files: fileViews,
+    ...selection, summary, files: fileViews,
   };
   await writePrivateJson(path.join(preview.audit.directory, 'manifest.json'), preview.audit.manifest);
   await appendAuditEvent(preview.audit.directory, { event: 'sftp_automation_preview_generated', previewId: id, selectedFiles: entries.length, readyFiles: ready.length });
@@ -1300,11 +1379,12 @@ async function prepareSftpAutomation({ body, provider, runtimeConfig, auditRoot 
     createdAt,
     auditDirectory: preview.audit.directory,
     executable: ready.length > 0,
+    excluded: listing.excluded,
     selection,
     summary: preview.audit.manifest.automation.summary,
     totals: plan.totals,
     files: fileViews,
-    samplePayloads: plan.jobs.slice(0, 3).map(job => ({ store: auditStore(job.store), batchNumber: job.batchNumber, payload: job.payload })),
+    samplePayloads,
   };
 }
 
@@ -1349,7 +1429,7 @@ async function executeSftpAutomation({ preview, provider, apiUrl, fetchImpl }) {
   const { writeSftp, sendApi } = preview.selection.operations;
   const readyEntries = preview.entries.filter(entry => entry.status === 'ready');
   if (!readyEntries.length) throw new Error('La vista previa no contiene archivos listos para ejecutar.');
-  if (writeSftp && typeof provider.replacePromotionFile !== 'function') {
+  if (writeSftp && readyEntries.some(entry => entry.writeEligible) && typeof provider.replacePromotionFile !== 'function') {
     throw new Error('La conexión configurada permite leer, pero no editar archivos SFTP.');
   }
   if (sendApi && !apiUrl) throw new Error(`Falta ${config.api.urlEnv} en .env.`);
@@ -1486,7 +1566,8 @@ async function buildAutomaticDiagnostics(sorianaSftp, { force = false, now = new
     ? await sorianaSftp.listPromotionAccounts({ force })
     : [];
   const groups = promotionBrandGroups(accounts);
-  const results = await mapWithConcurrency(groups, 3, group => diagnosePromotionBrand(group, { sorianaSftp, force, now }));
+  const listings = new Map();
+  const results = await mapWithConcurrency(groups, 3, group => diagnosePromotionBrand(group, { sorianaSftp, force, now, listings }));
   return {
     generatedAt: now.toISOString(),
     samplePolicy: 'Un archivo reciente y cargable de una tienda por marca.',
@@ -1497,7 +1578,9 @@ async function buildAutomaticDiagnostics(sorianaSftp, { force = false, now = new
 }
 
 export function createPromoServer(options = {}) {
-  const sorianaSftp = options.sorianaSftp ?? defaultSorianaSftp;
+  const readLinks = options.readLinks ?? (!options.sorianaSftp && process.env.PROMO_SFTP_LOCAL_RUNNER === '1' ? readBrandLinks : null);
+  const makeProvider = options.makeProvider ?? (links => createSorianaSftp({ links }));
+  let sorianaSftp = options.sorianaSftp ?? defaultSorianaSftp;
   const fetchImpl = options.fetchImpl ?? fetch;
   const configuredApiUrl = options.apiUrl ?? process.env[config.api.urlEnv];
   const auditRoot = path.resolve(options.auditRoot ?? path.join(root, 'output'));
@@ -1507,15 +1590,47 @@ export function createPromoServer(options = {}) {
   let diagnosticsInFlight = null;
   let runtimeConfig = config;
   const promotionStoreOverrides = new Map();
+  let checkingLinks;
+  const changedMessage = 'Cambiaron las marcas en Aplicaciones SFTP. Actualiza el gestor y vuelve a preparar la operación.';
+  async function checkLinks(pathname) {
+    if (!readLinks) return;
+    // Re-read at directory load, when preparing and before acting on a plan.
+    // Concurrent lookups share one database read, never a client-supplied scope.
+    if (sorianaSftp.linkRevision && !['/api/config','/api/preview','/api/send',
+        '/api/sftp-files','/api/sftp-files/load','/api/sftp-files/download','/api/diagnostics','/api/diagnostics/sample',
+        '/api/sftp-automation/preview','/api/sftp-automation/execute','/api/sftp-accounts/refresh-stores',
+        '/api/query-tasks','/api/query-tasks/jobs','/api/query-task'].includes(pathname)) return;
+    checkingLinks ??= readLinks().finally(() => { checkingLinks = null; });
+    const links = await checkingLinks;
+    if (sorianaSftp.linkRevision === links.revision) return;
+    const replacing = Boolean(sorianaSftp.linkRevision);
+    sorianaSftp = makeProvider(links);
+    promotionStoreOverrides.clear();
+    diagnosticsCache = { loadedAt: 0, value: null };
+    runtimeConfig = catalogConfig([]);
+    if (replacing && pathname !== '/api/config') throw new Error(changedMessage);
+  }
   const applyPromotionStoreOverrides = accounts => accounts.map(account => {
+    if (brandsOf(account).length > 1 || account.strictScope) return account;
     const override = promotionStoreOverrides.get(String(account.id));
     return override ? { ...account, ...override, id: account.id, name: account.name, filePattern: account.filePattern } : account;
   });
+  async function accountForFiles(id) {
+    if (!id) return undefined; // Legacy Soriana listing.
+    if (!runtimeConfig.byAccount?.size && typeof sorianaSftp.listPromotionAccounts === 'function') {
+      runtimeConfig = catalogConfig(await sorianaSftp.listPromotionAccounts());
+    }
+    const account = runtimeConfig.byAccount?.get(id);
+    if (!account) throw new Error('Selecciona una cuenta SFTP de promociones configurada.');
+    return account;
+  }
   return http.createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1');
     try {
       if (request.method === 'GET' && await serveStatic(url.pathname, response)) return;
       if (request.method === 'GET' && url.pathname === '/api/health') return json(response, 200, { ok: true });
+      if (url.pathname.startsWith('/api/')) await checkLinks(url.pathname);
+      const revision = sorianaSftp.linkRevision;
       if (request.method === 'POST' && url.pathname === '/api/sftp-accounts/refresh-stores') {
         if (typeof sorianaSftp.fetchPromotionAccountStores !== 'function') {
           throw new Error('La fuente configurada no permite actualizar las tiendas desde DiDi.');
@@ -1527,10 +1642,12 @@ export function createPromoServer(options = {}) {
           : [];
         const configured = configuredAccounts.find(account => String(account.id) === accountId);
         if (!configured) throw new Error('Selecciona una cuenta SFTP de promociones configurada.');
-        const refreshed = await sorianaSftp.fetchPromotionAccountStores(accountId);
-        promotionStoreOverrides.set(accountId, refreshed);
-        const accounts = applyPromotionStoreOverrides(configuredAccounts);
-        runtimeConfig = { ...config, stores: buildRuntimeStores(accounts) };
+        const shared = brandsOf(configured).length > 1 || configured.strictScope;
+        const latest = shared ? await sorianaSftp.listPromotionAccounts({ force: true }) : configuredAccounts;
+        const refreshed = shared ? latest.find(a => a.id === accountId) : await sorianaSftp.fetchPromotionAccountStores(accountId);
+        if (!refreshed) throw new Error('La cuenta SFTP ya no está disponible.');
+        if (!shared) promotionStoreOverrides.set(accountId, refreshed);
+        runtimeConfig = catalogConfig(applyPromotionStoreOverrides(latest));
         const stores = runtimeConfig.stores.filter(store => store.sftpAccountId === accountId);
         return json(response, 200, {
           accountId,
@@ -1545,28 +1662,32 @@ export function createPromoServer(options = {}) {
       if (request.method === 'GET' && url.pathname === '/api/config') {
         let promotionAccounts = [];
         if (typeof sorianaSftp.listPromotionAccounts === 'function') {
-          try { promotionAccounts = await sorianaSftp.listPromotionAccounts(); }
-          catch { promotionAccounts = []; }
+          promotionAccounts = await sorianaSftp.listPromotionAccounts();
         }
-        const accounts = applyPromotionStoreOverrides(promotionAccounts.length
+        if (revision !== sorianaSftp.linkRevision) throw new Error(changedMessage);
+        const accounts = applyPromotionStoreOverrides(promotionAccounts.length || readLinks
           ? promotionAccounts
           : [{ id: 'soriana', name: 'Soriana', brandName: 'Soriana', filePattern: 'promocionesdidi_*.csv', stores: [] }]);
         let legacyRemoteStores = [];
-        if (!accounts.some(account => Array.isArray(account.stores) && account.stores.length)
+        if (!readLinks && !accounts.some(account => Array.isArray(account.stores) && account.stores.length)
           && typeof sorianaSftp.getStoreDirectory === 'function') {
           try { legacyRemoteStores = (await sorianaSftp.getStoreDirectory()).stores ?? []; }
           catch { legacyRemoteStores = []; }
         }
-        runtimeConfig = { ...config, stores: buildRuntimeStores(accounts, legacyRemoteStores) };
+        runtimeConfig = catalogConfig(accounts, legacyRemoteStores);
         const sftpAccounts = accounts.map(account => {
           const id = String(account.id);
+          const accountStores = storesForAccount(runtimeConfig.stores, id);
           return {
             id,
             name: String(account.name),
             brandId: String(account.brandId ?? ''),
             brandName: String(account.brandName ?? account.name ?? ''),
             filePattern: String(account.filePattern ?? ''),
-            storeCount: runtimeConfig.stores.filter(store => store.sftpAccountId === id).length,
+            storeCount: accountStores.length,
+            brands: brandsOf(account).map(brand => ({
+              ...brand, storeCount: accountStores.filter(store => store.brandId === brand.brandId).length,
+            })),
           };
         });
         const stores = runtimeConfig.stores.map(store => ({
@@ -1580,7 +1701,7 @@ export function createPromoServer(options = {}) {
           sftpAccountId: store.sftpAccountId,
           brandId: store.brandId,
           brandName: store.brandName,
-          tokenConfigured: Boolean((process.env[store.authTokenEnv] ?? '').trim()),
+          tokenConfigured: !store.sharedAccount && Boolean((process.env[store.authTokenEnv] ?? '').trim()),
         }));
         return json(response, 200, {
           apiUrl: process.env[config.api.urlEnv] ?? '',
@@ -1619,8 +1740,17 @@ export function createPromoServer(options = {}) {
         const accounts = typeof sorianaSftp.listPromotionAccounts === 'function'
           ? await sorianaSftp.listPromotionAccounts()
           : [];
+        const selectedAccount = accounts.find(account => account.id === accountId);
+        let brandId = '';
+        if (brandsOf(selectedAccount).length > 1) {
+          const listed = await sorianaSftp.listFiles({ accountId });
+          const scope = scopeFiles(selectedAccount, buildRuntimeStores([selectedAccount]), listed,
+            selectedBrands(selectedAccount, undefined, { requireChoice: false }));
+          brandId = scope.files.find(file => file.name === fileName)?.brandId;
+          if (!brandId) throw new Error('El archivo no corresponde a una marca y tienda únicas.');
+        }
         const group = promotionBrandGroups(accounts).find(candidate =>
-          candidate.accounts.some(account => String(account.id) === accountId)
+          (!brandId || candidate.brandId === brandId) && candidate.accounts.some(account => String(account.id) === accountId)
         );
         if (!group) throw new Error('La marca elegida ya no está disponible. Actualiza el diagnóstico.');
         const now = diagnosticsNow();
@@ -1655,6 +1785,7 @@ export function createPromoServer(options = {}) {
         if (body.confirmed !== true) throw new Error('Confirma expresamente la edición SFTP y/o el envío a producción.');
         const preview = sftpAutomationPreviews.get(String(body.previewId ?? ''));
         if (!preview) throw new Error('La vista previa SFTP expiró. Genera una nueva.');
+        if (preview.revision !== revision) throw new Error(changedMessage);
         if (preview.attempted) throw new Error('Esta vista previa ya se ejecutó. Genera otra para evitar duplicados.');
         try {
           return json(response, 200, await executeSftpAutomation({
@@ -1676,16 +1807,39 @@ export function createPromoServer(options = {}) {
         const force = url.searchParams.get('refresh') === '1';
         const requestedLimit = Number(url.searchParams.get('limit') ?? 200);
         const limit = Number.isSafeInteger(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 1000) : 200;
-        const files = await sorianaSftp.listFiles({ force, accountId });
+        const account = await accountForFiles(accountId);
+        const requested = url.searchParams.get('brandIds')?.split(',');
+        const brands = selectedBrands(account, requested, { requireChoice: false });
+        const { files, excluded } = scopeFiles(account, runtimeConfig.stores,
+          await sorianaSftp.listFiles({ force, accountId }), brands);
         const matches = query
           ? files.filter(file => file.name.toLocaleLowerCase('es').includes(query) || String(file.sourceShopId ?? '').toLocaleLowerCase('es').includes(query))
           : files;
-        return json(response, 200, { total: matches.length, files: matches.slice(0, limit) });
+        const latest = latestFilesByStore(matches);
+        const latestLoadable = latest.filter(file => file.loadable).length;
+        const summary = {
+          matchedFiles: matches.length, latestStores: latest.length, latestLoadable,
+          latestUnavailable: latest.length - latestLoadable,
+        };
+        return json(response, 200, { total: matches.length, summary, excluded, files: matches.slice(0, limit) });
       }
       if (request.method === 'POST' && url.pathname === '/api/sftp-files/load') {
         const body = await readJson(request);
-        const remote = await sorianaSftp.download(body.fileName, { accountId: body.accountId });
-        return json(response, 200, await parseUploadBuffer(remote.fileName, remote.buffer, body));
+        const accountId = String(body.accountId ?? '').trim();
+        const account = await accountForFiles(accountId);
+        const source = { sourceAccountId: accountId, revision };
+        if (brandsOf(account).length > 1 || account?.strictScope) {
+          const brands = selectedBrands(account, body.brandIds);
+          const listing = scopeFiles(account, runtimeConfig.stores, await sorianaSftp.listFiles({ accountId }), brands);
+          const file = listing.files.find(candidate => candidate.name === body.fileName);
+          if (!file) throw new Error('El archivo no corresponde a una tienda única de las marcas seleccionadas.');
+          Object.assign(source, {
+            sourceShopId: file.sourceShopId, sourceStoreId: file.sourceStoreId,
+            sourceBrandId: file.brandId, sourceBrandName: file.brandName,
+          });
+        }
+        const remote = await sorianaSftp.download(body.fileName, { accountId });
+        return json(response, 200, await parseUploadBuffer(remote.fileName, remote.buffer, body, source));
       }
       if (request.method === 'GET' && url.pathname === '/api/sftp-files/download') {
         const accountId = String(url.searchParams.get('accountId') ?? '').trim();
@@ -1699,9 +1853,11 @@ export function createPromoServer(options = {}) {
       if (request.method === 'POST' && url.pathname === '/api/preview') {
         const body = await readJson(request);
         const session = requireSession(body.sessionId);
+        if (session.sourceAccountId && session.revision !== revision) throw new Error(changedMessage);
+        if (body.sftpAccountId) await accountForFiles(String(body.sftpAccountId).trim());
         const { plan, stores } = makePlan(session, body, runtimeConfig);
         const id = randomUUID();
-        const preview = { id, sessionId: session.id, plan, stores, createdAt: new Date().toISOString(), attempted: false };
+        const preview = { id, sessionId: session.id, plan, stores, createdAt: new Date().toISOString(), attempted: false, revision };
         preview.audit = await createPreviewAudit(preview, session, auditRoot, body.sftpAccountId);
         previews.set(id, preview);
         prune(previews, MAX_PREVIEWS);
@@ -1714,14 +1870,16 @@ export function createPromoServer(options = {}) {
           createdAt: preview.createdAt,
           auditDirectory: preview.audit.directory,
           store: stores.length === 1 ? { id: stores[0].id, name: stores[0].name } : null,
-          stores: stores.map(store => ({ id: store.id, name: store.name, shopId: store.shopId, appShopId: store.appShopId })),
+          stores: stores.map(store => ({ id: store.id, name: store.name, shopId: store.shopId, appShopId: store.appShopId,
+            brandId: store.brandId, brandName: store.brandName })),
           destinationCount: stores.length,
           previewScope: allBatchesVisible ? 'all_destinations' : 'representative_destination',
           selection: plan.selection,
           totals: plan.totals,
           warnings: plan.warnings,
           batches: visibleJobs.map(job => ({
-            store: { id: job.store.id, name: job.store.name, appShopId: job.store.appShopId },
+            store: { id: job.store.id, name: job.store.name, appShopId: job.store.appShopId,
+              brandId: job.store.brandId, brandName: job.store.brandName },
             batchNumber: job.batchNumber,
             payload: job.payload,
           })),
@@ -1731,6 +1889,7 @@ export function createPromoServer(options = {}) {
         const body = await readJson(request);
         const preview = previews.get(String(body.previewId ?? ''));
         if (!preview) throw new Error('La vista previa expiró. Genera una nueva.');
+        if (preview.revision !== revision) throw new Error(changedMessage);
         if (preview.attempted) throw new Error('Esta vista previa ya tuvo un intento de envío. Genera otra para evitar duplicados.');
         const apiUrl = configuredApiUrl;
         if (!apiUrl) throw new Error(`Falta ${config.api.urlEnv} en .env.`);

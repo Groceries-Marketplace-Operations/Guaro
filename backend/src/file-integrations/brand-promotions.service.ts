@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { promotionSourceScope } from './promotion-source-scope';
 
 @Injectable()
 export class BrandPromotionsService {
@@ -41,11 +42,9 @@ export class BrandPromotionsService {
       take: 500,
     }) : [];
 
-    const brandScope: Prisma.StorePromotionWhereInput = {
-      sftpApplication: { brandId, active: true, deletedAt: null },
-    };
+    const { promotions: brandScope } = await promotionSourceScope(this.prisma, brandId);
     const where: Prisma.StorePromotionWhereInput = {
-      ...brandScope,
+      AND: [brandScope],
       ...(shopExternalId ? { shopExternalId } : {}),
       ...(activityType !== undefined ? { activityType } : {}),
       ...(q ? {

@@ -57,6 +57,16 @@ export class SftpApiProcessor extends WorkerHost {
         where: { brandId: rule.brandId, deletedAt: null }, select: { appShopId: true },
       });
       const allowedShops = new Set(shops.map(shop => shop.appShopId).filter(Boolean));
+      // An external shop code shared by two brands cannot identify a destination.
+      // Keep the production allowlist and exclude ambiguous codes before reading files.
+      const otherBrands = sftpApplication.brandLinks.map(link => link.brandId).filter(id => id !== rule.brandId);
+      if (otherBrands.length && allowedShops.size) {
+        const others = await this.prisma.shop.findMany({
+          where: { brandId: { in: otherBrands }, deletedAt: null, brand: { deletedAt: null } },
+          select: { appShopId: true },
+        });
+        for (const shop of others) allowedShops.delete(shop.appShopId.trim());
+      }
       if (!allowedShops.size) {
         await this.finish(id, 'no_files', 'La marca no tiene tiendas registradas para actualizar.');
         return;
