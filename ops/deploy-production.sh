@@ -21,6 +21,7 @@ frontend_rollback_tag='guaro-frontend:rollback-previous'
 promo_rollback_tag='guaro-promo-manager:rollback-previous'
 aux_services_started=false
 promo_only=false
+promo_assets_switched=false
 paused_queues=""
 caddy_config='/root/grocerytools/grocerytools/Caddyfile'
 caddy_backup=''
@@ -90,6 +91,45 @@ wait_for_public_routes() {
   done
   return 1
 }
+
+# Only these files are served by the existing Nginx container. Never restart
+# the order backend or its proxy just to replace the embedded Promo Manager.
+is_promo_release() {
+  local changes="$1"
+  test -n "$changes" || return 1
+  if printf '%s\n' "$changes" | grep -Evq '^(promo-manager/|frontend/public/promo-manager/(app\.js|styles\.css|extra\.css|index\.html)$|ops/deploy-production\.sh$|\.github/workflows/deploy\.yml$)'; then
+    return 1
+  fi
+  printf '%s\n' "$changes" | grep -Eq '^(promo-manager/|frontend/public/promo-manager/|\.github/workflows/deploy\.yml$)'
+}
+
+publish_promo_assets() (
+  set -o pipefail
+  local revision="$1" file expected actual
+  local -a files=(styles.css extra.css app.js index.html)
+  git -c core.autocrlf=false archive --format=tar "$revision:frontend/public/promo-manager" "${files[@]}" |
+    docker exec -i "$previous_frontend_container" sh -eu -c '
+      cd /usr/share/nginx/html/promo-manager
+      stage=$(mktemp -d .release.XXXXXX)
+      cleanup() {
+        rm -f "$stage/styles.css" "$stage/extra.css" "$stage/app.js" "$stage/index.html"
+        rmdir "$stage"
+      }
+      trap cleanup EXIT
+      tar -xf - -C "$stage"
+      for file do
+        test ! -L "$stage/$file" && test -s "$stage/$file" || exit 1
+        chmod 0644 "$stage/$file"
+      done
+      for file do mv -f "$stage/$file" "$file"; done
+    ' sh "${files[@]}" || return 1
+  for file in "${files[@]}"; do
+    expected=$(git show "$revision:frontend/public/promo-manager/$file" | sha256sum) || return 1
+    actual=$(curl -fsS --max-time 10 --resolve workspace.didi-shop.com:443:127.0.0.1 \
+      "https://workspace.didi-shop.com/tequila/promo-manager/$file" | sha256sum) || return 1
+    test "$actual" = "$expected" || return 1
+  done
+)
 
 wait_for_promo() {
   attempts="${1:-24}"
@@ -276,6 +316,10 @@ resume_background_queues() {
 rollback_deployment() {
   rollback_failed=0
   echo "Deployment failed; restoring the previous checkout and service images" >&2
+
+  if [ "$promo_assets_switched" = "true" ]; then
+    publish_promo_assets "$previous_checkout" || rollback_failed=1
+  fi
 
   if [ "$aux_services_started" = "true" ]; then
     if [ "$promo_only" = "true" ]; then
@@ -495,10 +539,10 @@ fi
 wait_for_public_routes
 previous_checkout="$(git rev-parse HEAD)"
 git cat-file -e "${previous_checkout}^{commit}"
-release_changes="$(git diff --name-only "$previous_checkout" "$deploy_sha")"
-non_promo_changes="$(printf '%s\n' "$release_changes" | grep -Ev '^(promo-manager/|\.github/workflows/deploy\.yml$)' || true)"
-if [ -n "$release_changes" ] && [ -z "$non_promo_changes" ]; then
+release_changes="$(git diff --no-renames --name-only "$previous_checkout" "$deploy_sha")"
+if is_promo_release "$release_changes"; then
   promo_only=true
+  echo "Promo Manager only. Keeping order services and the frontend proxy running."
 fi
 previous_backend_container="$(docker compose -f docker-compose.prod.yml --env-file .env.prod ps -q backend)"
 previous_frontend_container="$(docker compose -f docker-compose.prod.yml --env-file .env.prod ps -q frontend)"
@@ -544,6 +588,14 @@ if [ "$promo_only" = "true" ]; then
     docker compose -f docker-compose.prod.yml --env-file .env.prod logs --tail=120 promo-manager
     exit 1
   fi
+  if ! git diff --quiet "$previous_checkout" "$deploy_sha" -- frontend/public/promo-manager; then
+    promo_assets_switched=true
+    publish_promo_assets "$deploy_sha"
+    echo "Promo Manager assets verified on the public route"
+  fi
+  wait_for_public_routes
+  test "$(docker compose -f docker-compose.prod.yml --env-file .env.prod ps -q backend)" = "$previous_backend_container"
+  test "$(docker compose -f docker-compose.prod.yml --env-file .env.prod ps -q frontend)" = "$previous_frontend_container"
   rollback_armed=false
   docker compose -f docker-compose.prod.yml --env-file .env.prod ps
   exit 0

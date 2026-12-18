@@ -71,11 +71,15 @@ function sha256(buffer) {
 }
 
 function decodeAuthSelections(value) {
-  const selections = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
+  const request = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
+  // Older, strict callers send an array and require all ownership checks
+  // to pass before the first request to DiDi.
+  const partial = request?.partial === true;
+  const selections = partial ? request.selections : request;
   if (!Array.isArray(selections) || selections.length < 1 || selections.length > 2000) {
     throw new Error('Invalid store authentication selection');
   }
-  return selections.map((selection) => {
+  const normalized = selections.map((selection) => {
     const accountId = typeof selection?.accountId === 'string' ? selection.accountId.trim() : '';
     const appShopId = typeof selection?.appShopId === 'string' ? selection.appShopId.trim() : '';
     if (!accountId || accountId.length > 160 || !/^[A-Za-z0-9]{1,64}$/.test(appShopId)) {
@@ -85,6 +89,39 @@ function decodeAuthSelections(value) {
     const shopId = typeof selection.shopId === 'string' ? selection.shopId.trim() : '';
     return { accountId, appShopId, brandId, shopId };
   });
+  return { selections: normalized, partial };
+}
+
+// Keep a bounded worker pool, but do not discard the other workers' successes
+// when DiDi rejects one store. Never return the raw upstream exception or URL.
+async function authenticateStores(resolved) {
+  const { getAuthToken } = require('./dist/queue/handlers/didi-food.util');
+  const secretByApplication = new Map();
+  const results = new Array(resolved.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(5, resolved.length) }, async () => {
+    while (cursor < resolved.length) {
+      const index = cursor++;
+      const { selection, application, error } = resolved[index];
+      if (error) {
+        results[index] = { ...selection, error };
+        continue;
+      }
+      if (!secretByApplication.has(application.id)) {
+        secretByApplication.set(application.id, decrypt(application.appSecret, process.env.APP_SECRET_ENCRYPTION_KEY));
+      }
+      const signal = globalThis.AbortSignal?.timeout(12_000);
+      try {
+        const token = await getAuthToken(application.appId, secretByApplication.get(application.id), selection.appShopId, signal);
+        results[index] = { ...selection, token };
+      } catch (exception) {
+        const errno = /\(errno=(-?\d{1,9})\)$/.exec(String(exception?.message ?? ''))?.[1];
+        results[index] = { ...selection, error: signal?.aborted ? 'timeout' : 'authentication', errno };
+      }
+    }
+  });
+  await Promise.all(workers);
+  return results;
 }
 
 function globMatcher(pattern) {
@@ -210,23 +247,16 @@ async function readConfiguration() {
       include: { application: true },
     });
     if (!brand?.application || brand.application.deletedAt) throw new Error('Soriana application is not available');
-    const appSecret = decrypt(brand.application.appSecret, process.env.APP_SECRET_ENCRYPTION_KEY);
-    const { getAuthToken } = require('./dist/queue/handlers/didi-food.util');
-    const tokens = {};
-    let cursor = 0;
-    const workers = Array.from({ length: Math.min(5, appShopIds.length) }, async () => {
-      while (cursor < appShopIds.length) {
-        const index = cursor++;
-        const appShopId = appShopIds[index];
-        tokens[appShopId] = await getAuthToken(brand.application.appId, appSecret, appShopId);
-      }
-    });
-    await Promise.all(workers);
-    process.stdout.write(JSON.stringify({ tokens }));
+    const results = await authenticateStores([...new Set(appShopIds)].map(appShopId =>
+      ({ selection: { appShopId }, application: brand.application })));
+    process.stdout.write(JSON.stringify({
+      tokens: Object.fromEntries(results.filter(r => !r.error).map(r => [r.appShopId, r.token])),
+      errors: results.filter(r => r.error),
+    }));
     return;
   }
   if (command === 'auth-tokens-accounts') {
-    const selections = decodeAuthSelections(encodedName);
+    const { selections, partial } = decodeAuthSelections(encodedName);
     const accountIds = [...new Set(selections.map(selection => selection.accountId))];
     const applications = await prisma.sftpApplication.findMany({
       where: {
@@ -264,8 +294,9 @@ async function readConfiguration() {
       const verified = new Map();
       for (const brand of brands) {
         for (const shop of brand.shops) {
-          if (verified.has(shop.appShopId)) throw new Error('App Shop ID ambiguo en la cuenta compartida.');
-          verified.set(shop.appShopId, { shopId: shop.shopId, brandId: brand.brandId, application: brand.application });
+          if (verified.has(shop.appShopId) && !partial) throw new Error('App Shop ID ambiguo en la cuenta compartida.');
+          verified.set(shop.appShopId, verified.has(shop.appShopId)
+            ? null : { shopId: shop.shopId, brandId: brand.brandId, application: brand.application });
         }
       }
       shared.set(account.id, verified);
@@ -275,6 +306,7 @@ async function readConfiguration() {
       if (application && shared.has(application.id)) {
         const store = shared.get(application.id).get(selection.appShopId);
         if (!store || store.brandId !== selection.brandId || !selection.shopId || store.shopId !== selection.shopId) {
+          if (partial) return { selection, error: store === null ? 'ambiguous' : 'unverified' };
           throw new Error('La tienda no pertenece a la marca elegida en esta cuenta compartida.');
         }
         return { selection, application: store.application };
@@ -286,27 +318,11 @@ async function readConfiguration() {
       }
       return { selection, application: direct };
     });
-    const { getAuthToken } = require('./dist/queue/handlers/didi-food.util');
-    const secretByApplication = new Map();
-    const tokens = new Array(resolved.length);
-    let cursor = 0;
-    const workers = Array.from({ length: Math.min(5, resolved.length) }, async () => {
-      while (cursor < resolved.length) {
-        const index = cursor++;
-        const { selection, application } = resolved[index];
-        let appSecret = secretByApplication.get(application.id);
-        if (!appSecret) {
-          appSecret = decrypt(application.appSecret, process.env.APP_SECRET_ENCRYPTION_KEY);
-          secretByApplication.set(application.id, appSecret);
-        }
-        tokens[index] = {
-          ...selection,
-          token: await getAuthToken(application.appId, appSecret, selection.appShopId),
-        };
-      }
-    });
-    await Promise.all(workers);
-    process.stdout.write(JSON.stringify({ tokens }));
+    const results = await authenticateStores(resolved);
+    process.stdout.write(JSON.stringify({
+      tokens: results.filter(r => !r.error),
+      errors: results.filter(r => r.error),
+    }));
     return;
   }
   if (command === 'bound-stores-account') {

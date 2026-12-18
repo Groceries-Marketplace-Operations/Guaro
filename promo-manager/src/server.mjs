@@ -9,6 +9,7 @@ import { analyzePromotionDataset, DIAGNOSTIC_RULES } from './diagnostics.mjs';
 import { buildPlan, normalizeConfig, replacePlannedActivityIds, replacePlannedItemIds } from './planner.mjs';
 import { parseJsonPreservingLargeIntegers, uploadJobs } from './uploader.mjs';
 import { createSorianaSftp } from './soriana-sftp.mjs';
+import { MAX_AUTH_TOKEN_BATCH, prepareDestinations, resolveTokens } from './store-access.mjs';
 import { readBrandLinks } from './brand-links.mjs';
 import { brandsOf, selectedBrands, scopeFiles, verifySourceStore } from './brand-scope.mjs';
 import { automationTypeSummary, normalizeAutomationDates, prepareDatasetForAutomation, rewritePromotionDates } from './sftp-automation.mjs';
@@ -24,7 +25,6 @@ const MAX_BODY = 18 * 1024 * 1024;
 const MAX_SESSIONS = 5;
 const MAX_PREVIEWS = 20;
 const MAX_AUTOMATION_PREVIEWS = 5;
-const MAX_AUTH_TOKEN_BATCH = 100;
 const MAX_TASK_QUERY_JOBS = 2;
 const TASK_QUERY_JOB_TTL_MS = 30 * 60_000;
 
@@ -424,45 +424,6 @@ function makePlan(session, body, runtimeConfig = config) {
   return { plan, stores };
 }
 
-function resolveToken(store, supplied) {
-  const token = (typeof supplied === 'string' ? supplied : process.env[store.authTokenEnv] ?? '').trim();
-  if (!token || /\s/.test(token)) throw new Error(`Falta un auth_token válido para ${store.name}.`);
-  return token;
-}
-
-async function resolveTokens(stores, supplied, provider, onProgress = null) {
-  if (stores.some(store => store.sharedAccount) && typeof supplied === 'string' && supplied.trim()) {
-    throw new Error('Las cuentas compartidas requieren la autenticación de cada tienda. No uses un token manual.');
-  }
-  if (stores.length === 1 && !stores[0].sharedAccount) {
-    const store = stores[0];
-    const provided = typeof supplied === 'string' ? supplied.trim() : '';
-    const configured = (process.env[store.authTokenEnv] ?? '').trim();
-    if (provided || configured) {
-      onProgress?.({ batchesDone: 1, batchesTotal: 1, storesDone: 1, storesTotal: 1 });
-      return new Map([[store.id, resolveToken(store, supplied)]]);
-    }
-  } else if (typeof supplied === 'string' && supplied.trim()) {
-    throw new Error('Un solo auth_token no puede reutilizarse para varias tiendas. La autenticación múltiple se genera en Tequila.');
-  }
-  if (!provider?.authConfigured || typeof provider.getAuthTokens !== 'function') {
-    throw new Error('No está configurada la autenticación segura para las tiendas seleccionadas.');
-  }
-  const tokens = new Map();
-  const batchesTotal = Math.ceil(stores.length / MAX_AUTH_TOKEN_BATCH);
-  for (let index = 0; index < stores.length; index += MAX_AUTH_TOKEN_BATCH) {
-    const batch = stores.slice(index, index + MAX_AUTH_TOKEN_BATCH);
-    const resolved = await provider.getAuthTokens(batch);
-    for (const [storeId, token] of resolved) tokens.set(storeId, token);
-    onProgress?.({
-      batchesDone: Math.floor(index / MAX_AUTH_TOKEN_BATCH) + 1,
-      batchesTotal,
-      storesDone: Math.min(index + batch.length, stores.length),
-      storesTotal: stores.length,
-    });
-  }
-  return tokens;
-}
 
 function promotionTaskEndpoint(apiUrl) {
   if (!apiUrl) throw new Error(`Falta ${config.api.urlEnv} en .env.`);
@@ -497,20 +458,29 @@ function prepareTaskQueries(entries, stores) {
   if (!Array.isArray(entries) || !entries.length || entries.length > 2000) {
     throw new Error('tasks debe contener entre 1 y 2000 consultas.');
   }
-  const tasks = [];
+  const directory = new Map(stores.map(store => [store.id, store]));
   const unique = new Set();
-  for (const [index, entry] of entries.entries()) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new Error(`Task ${index + 1} no es válido.`);
-    const store = requireStore(entry.storeId, stores);
-    const taskId = String(entry.taskId ?? '').trim();
-    if (!/^\d{1,64}$/.test(taskId)) throw new Error(`Task ID ${index + 1} debe contener únicamente dígitos.`);
-    const key = `${store.id}:${taskId}`;
-    if (unique.has(key)) throw new Error(`La consulta ${store.name} / ${taskId} está repetida.`);
-    unique.add(key);
-    const batchNumber = Number(entry.batchNumber);
-    tasks.push({ store, taskId, batchNumber: Number.isSafeInteger(batchNumber) && batchNumber > 0 ? batchNumber : null });
-  }
-  return tasks;
+  return entries.map((entry, index) => {
+    const store = directory.get(entry?.storeId);
+    const rawId = entry?.taskId;
+    const taskId = (typeof rawId === 'string' || Number.isSafeInteger(rawId)) ? String(rawId).trim() : '';
+    const validId = /^\d{1,64}$/.test(taskId);
+    const key = store?.id + ':' + taskId;
+    const validationError = !store ? 'La tienda ya no está en el catálogo.'
+      : !validId ? 'El Task ID no es válido. Usa los dígitos originales sin redondear.'
+      : unique.has(key) ? 'La consulta de esta tienda y Task ID está repetida.' : null;
+    if (!validationError) unique.add(key);
+    const batchNumber = Number(entry?.batchNumber);
+    return {
+      store: store ?? { id: '', name: 'Consulta ' + (index + 1) },
+      taskId: validId ? taskId : '', validationError,
+      batchNumber: Number.isSafeInteger(batchNumber) && batchNumber > 0 ? batchNumber : null,
+    };
+  });
+}
+
+function queryStores(tasks) {
+  return [...new Map(tasks.filter(task => !task.validationError).map(task => [task.store.id, task.store])).values()];
 }
 
 function taskQueryResultSummary(result, jobIndex) {
@@ -540,7 +510,7 @@ function taskQueryResultSummary(result, jobIndex) {
   };
 }
 
-async function executeTaskQueries({ tasks, tokens, apiUrl, fetchImpl, onResult = null }) {
+async function executeTaskQueries({ tasks, tokens, errors: authErrors, apiUrl, fetchImpl, onResult = null }) {
   const results = new Array(tasks.length);
   let cursor = 0;
   let completed = 0;
@@ -552,9 +522,17 @@ async function executeTaskQueries({ tasks, tokens, apiUrl, fetchImpl, onResult =
       const task = tasks[index];
       let result;
       try {
-        result = await queryPromotionTask({
-          ...task, token: tokens.get(task.store.id), apiUrl, fetchImpl,
-        });
+        if (task.validationError || !tokens.has(task.store.id)) {
+          result = {
+            storeId: task.store.id, storeName: task.store.name, batchNumber: task.batchNumber,
+            taskId: task.taskId, queryStatus: task.validationError ? 'validation_error' : 'authentication_error',
+            error: task.validationError || authErrors.get(task.store.id),
+          };
+        } else {
+          result = await queryPromotionTask({
+            ...task, token: tokens.get(task.store.id), apiUrl, fetchImpl,
+          });
+        }
       } catch (error) {
         result = {
           storeId: task.store.id, storeName: task.store.name, batchNumber: task.batchNumber,
@@ -606,10 +584,10 @@ function publicTaskQueryJob(job, after = 0) {
 
 async function runTaskQueryJob({ job, tasks, suppliedToken, provider, apiUrl, fetchImpl }) {
   try {
-    const stores = [...new Map(tasks.map(task => [task.store.id, task.store])).values()];
+    const stores = queryStores(tasks);
     job.authStoresTotal = stores.length;
     job.authBatchesTotal = Math.ceil(stores.length / MAX_AUTH_TOKEN_BATCH);
-    const tokens = await resolveTokens(stores, suppliedToken, provider, progress => {
+    const access = await resolveTokens(stores, suppliedToken, provider, progress => {
       job.authBatchesDone = progress.batchesDone;
       job.authBatchesTotal = progress.batchesTotal;
       job.authStoresDone = progress.storesDone;
@@ -620,7 +598,7 @@ async function runTaskQueryJob({ job, tasks, suppliedToken, provider, apiUrl, fe
     job.queryStartedAtMs = Date.now();
     job.updatedAtMs = job.queryStartedAtMs;
     const outcome = await executeTaskQueries({
-      tasks, tokens, apiUrl, fetchImpl,
+      tasks, ...access, apiUrl, fetchImpl,
       onResult: ({ index, result, completed, queried, errors }) => {
         job.results[index] = result;
         job.updates.push(taskQueryResultSummary(result, index));
@@ -1388,41 +1366,13 @@ async function prepareSftpAutomation({ body, provider, runtimeConfig, auditRoot 
   };
 }
 
-async function resolveAutomationTokens(stores, provider) {
-  const tokens = new Map();
-  const errors = new Map();
-  const resolveGroup = async group => {
-    if (!group.length) return;
-    try {
-      const resolved = await resolveTokens(group, '', provider);
-      for (const store of group) tokens.set(store.id, resolved.get(store.id));
-    } catch (error) {
-      if (group.length === 1) {
-        errors.set(group[0].id, safeMessage(error));
-        return;
-      }
-      const middle = Math.ceil(group.length / 2);
-      await resolveGroup(group.slice(0, middle));
-      await resolveGroup(group.slice(middle));
-    }
-  };
-  for (let index = 0; index < stores.length; index += 100) await resolveGroup(stores.slice(index, index + 100));
-  const storeByToken = new Map();
-  for (const store of stores) {
-    const token = tokens.get(store.id);
-    if (!token) continue;
-    const previous = storeByToken.get(token);
-    if (previous) {
-      const message = `La autenticación de ${store.name} coincide con ${previous.name}; ambas tiendas se omitieron por seguridad.`;
-      errors.set(store.id, message);
-      errors.set(previous.id, message);
-      tokens.delete(store.id);
-      tokens.delete(previous.id);
-    } else {
-      storeByToken.set(token, store);
-    }
+// Reserve a preview before the first await. Concurrent clicks must never
+// submit the same valid stores twice while other destinations are failing.
+function reservePreview(preview) {
+  if (preview.inProgress || preview.attempted) {
+    throw new Error('Esta vista previa ya tuvo un intento de envío. Genera otra para evitar duplicados.');
   }
-  return { tokens, errors };
+  preview.inProgress = true;
 }
 
 async function executeSftpAutomation({ preview, provider, apiUrl, fetchImpl }) {
@@ -1435,20 +1385,13 @@ async function executeSftpAutomation({ preview, provider, apiUrl, fetchImpl }) {
   if (sendApi && !apiUrl) throw new Error(`Falta ${config.api.urlEnv} en .env.`);
   const plannedEntries = readyEntries.filter(entry => entry.sendEligible);
   const plannedStores = [...new Map(plannedEntries.map(entry => [entry.store.id, entry.store])).values()];
-  let tokenEnvironment = null;
-  let tokenResolution = { tokens: new Map(), errors: new Map() };
+  const destinations = await prepareDestinations(
+    plannedStores, plannedEntries.flatMap(entry => entry.plan.jobs), '', provider,
+  );
   if (sendApi && plannedStores.length) {
-    tokenResolution = await resolveAutomationTokens(plannedStores, provider);
-    tokenEnvironment = { ...process.env };
-    for (const store of plannedStores) {
-      const token = tokenResolution.tokens.get(store.id);
-      if (token) tokenEnvironment[store.authTokenEnv] = token;
-    }
     await appendAuditEvent(preview.audit.directory, {
-      event: 'sftp_automation_authentication_resolved',
-      previewId: preview.id,
-      storeIds: [...tokenResolution.tokens.keys()],
-      failures: [...tokenResolution.errors].map(([storeId, message]) => ({ storeId, message })),
+      event: 'sftp_automation_authentication_resolved', previewId: preview.id,
+      storeIds: [...destinations.eligible], failures: destinations.report.storeFailures,
     });
   }
   preview.attempted = true;
@@ -1456,7 +1399,7 @@ async function executeSftpAutomation({ preview, provider, apiUrl, fetchImpl }) {
   const writeResults = new Map();
   if (writeSftp) {
     const mutations = await mapWithConcurrency(readyEntries.filter(entry => entry.writeEligible
-      && (!entry.sendEligible || tokenResolution.tokens.has(entry.store.id))), 3, async entry => {
+      && (!entry.sendEligible || destinations.eligible.has(entry.store.id))), 3, async entry => {
       try {
         const result = await provider.replacePromotionFile(
           preview.selection.accountId,
@@ -1480,28 +1423,19 @@ async function executeSftpAutomation({ preview, provider, apiUrl, fetchImpl }) {
     for (const result of mutations) writeResults.set(result.fileName, result);
   }
   const sendEntries = plannedEntries.filter(entry => {
-    if (!tokenResolution.tokens.has(entry.store.id)) return false;
+    if (!destinations.eligible.has(entry.store.id)) return false;
     if (!writeSftp || !entry.writeEligible) return true;
     return ['updated', 'unchanged'].includes(writeResults.get(entry.file.name)?.status);
   });
-  const skippedAuthentication = plannedEntries.filter(entry => !tokenResolution.tokens.has(entry.store.id)).length;
-  const skippedAfterWriteFailure = plannedEntries.length - sendEntries.length - skippedAuthentication;
-  let uploadOutcome = {
-    results: [], acceptedBatches: 0, rejectedBatches: 0, unknownBatches: 0,
-    stopped: false, skippedBatches: skippedAfterWriteFailure,
-  };
-  if (sendApi && sendEntries.length) {
-    uploadOutcome = await uploadJobs(sendEntries.flatMap(entry => entry.plan.jobs), {
-      ...config.api,
-      apiUrl,
-      env: tokenEnvironment,
-      fetchImpl,
-      continueOnFailure: true,
-      onResult: event => appendAuditEvent(preview.audit.directory, { event: 'sftp_automation_upload_batch', ...event }),
-      log() {},
-    });
-    uploadOutcome.skippedBatches = skippedAfterWriteFailure;
-  }
+  const { skippedAuthentication, skippedStores } = destinations.report;
+  const skippedAfterWriteFailure = plannedEntries.filter(entry => destinations.eligible.has(entry.store.id)).length - sendEntries.length;
+  const jobs = sendEntries.flatMap(entry => entry.plan.jobs);
+  const uploadOutcome = await uploadJobs(jobs, {
+    ...config.api, apiUrl, env: destinations.env, fetchImpl,
+    continueOnFailure: true,
+    onResult: event => appendAuditEvent(preview.audit.directory, { event: 'sftp_automation_upload_batch', ...event }),
+    log() {},
+  });
   const result = {
     previewId: preview.id,
     accountId: preview.selection.accountId,
@@ -1513,15 +1447,9 @@ async function executeSftpAutomation({ preview, provider, apiUrl, fetchImpl }) {
       results: [...writeResults.values()],
     },
     api: {
-      requested: sendApi,
-      skippedAuthentication,
-      authenticationFailures: [...tokenResolution.errors].map(([storeId, message]) => ({
-        storeId,
-        storeName: plannedStores.find(store => store.id === storeId)?.name ?? storeId,
-        message,
-      })),
+      requested: sendApi, ...uploadOutcome, ...destinations.report,
       skippedAfterWriteFailure,
-      ...uploadOutcome,
+      skippedBatches: destinations.report.skippedBatches + destinations.jobs.length - jobs.length,
     },
     outputDirectory: preview.audit.directory,
   };
@@ -1530,10 +1458,10 @@ async function executeSftpAutomation({ preview, provider, apiUrl, fetchImpl }) {
     event: 'sftp_automation_completed', previewId: preview.id,
     updatedFiles: result.sftp.updatedFiles, failedFiles: result.sftp.failedFiles,
     acceptedBatches: uploadOutcome.acceptedBatches, rejectedBatches: uploadOutcome.rejectedBatches,
-    unknownBatches: uploadOutcome.unknownBatches, skippedAuthentication, skippedAfterWriteFailure,
+    unknownBatches: uploadOutcome.unknownBatches, skippedAuthentication, skippedStores, skippedAfterWriteFailure,
   });
   await updateAuditManifest(preview, {
-    status: result.sftp.failedFiles || uploadOutcome.rejectedBatches || uploadOutcome.unknownBatches
+    status: result.sftp.failedFiles || skippedStores || skippedAfterWriteFailure || uploadOutcome.rejectedBatches || uploadOutcome.unknownBatches
       ? 'automation_completed_with_incidents' : 'automation_completed',
     executionCompletedAt: new Date().toISOString(),
     executionSummary: {
@@ -1543,7 +1471,7 @@ async function executeSftpAutomation({ preview, provider, apiUrl, fetchImpl }) {
       acceptedBatches: uploadOutcome.acceptedBatches,
       rejectedBatches: uploadOutcome.rejectedBatches,
       unknownBatches: uploadOutcome.unknownBatches,
-      skippedAuthentication,
+      skippedAuthentication, skippedStores, skippedBatches: result.api.skippedBatches,
       skippedAfterWriteFailure,
     },
   });
@@ -1786,7 +1714,7 @@ export function createPromoServer(options = {}) {
         const preview = sftpAutomationPreviews.get(String(body.previewId ?? ''));
         if (!preview) throw new Error('La vista previa SFTP expiró. Genera una nueva.');
         if (preview.revision !== revision) throw new Error(changedMessage);
-        if (preview.attempted) throw new Error('Esta vista previa ya se ejecutó. Genera otra para evitar duplicados.');
+        reservePreview(preview);
         try {
           return json(response, 200, await executeSftpAutomation({
             preview,
@@ -1799,7 +1727,7 @@ export function createPromoServer(options = {}) {
           catch { /* El error de la operación conserva prioridad. */ }
           error.auditDirectory = preview.audit.directory;
           throw error;
-        }
+        } finally { preview.inProgress = false; }
       }
       if (request.method === 'GET' && url.pathname === '/api/sftp-files') {
         const query = String(url.searchParams.get('q') ?? '').trim().toLocaleLowerCase('es');
@@ -1890,48 +1818,36 @@ export function createPromoServer(options = {}) {
         const preview = previews.get(String(body.previewId ?? ''));
         if (!preview) throw new Error('La vista previa expiró. Genera una nueva.');
         if (preview.revision !== revision) throw new Error(changedMessage);
-        if (preview.attempted) throw new Error('Esta vista previa ya tuvo un intento de envío. Genera otra para evitar duplicados.');
         const apiUrl = configuredApiUrl;
         if (!apiUrl) throw new Error(`Falta ${config.api.urlEnv} en .env.`);
-        await updateAuditManifest(preview, { status: 'preparing_send' });
-        await appendAuditEvent(preview.audit.directory, { event: 'send_preparing', previewId: preview.id });
+        reservePreview(preview);
         try {
-          const tokens = await resolveTokens(preview.stores, body.authToken, sorianaSftp);
-          const tokenEnvironment = { ...process.env };
-          for (const store of preview.stores) tokenEnvironment[store.authTokenEnv] = tokens.get(store.id);
+          await updateAuditManifest(preview, { status: 'preparing_send' });
+          await appendAuditEvent(preview.audit.directory, { event: 'send_preparing', previewId: preview.id });
+          const { eligible, env, jobs, report } = await prepareDestinations(
+            preview.stores, preview.plan.jobs, body.authToken, sorianaSftp,
+          );
           await appendAuditEvent(preview.audit.directory, {
-            event: 'authentication_resolved',
-            previewId: preview.id,
-            storeIds: preview.stores.map(store => store.id),
+            event: 'authentication_resolved', previewId: preview.id,
+            storeIds: [...eligible], failures: report.storeFailures,
           });
           preview.attempted = true;
-          await updateAuditManifest(preview, { status: 'sending', sendStartedAt: new Date().toISOString() });
-          const outcome = await uploadJobs(preview.plan.jobs, {
-            ...config.api,
-            apiUrl,
-            env: tokenEnvironment,
-            fetchImpl,
+          if (jobs.length) await updateAuditManifest(preview, { status: 'sending', sendStartedAt: new Date().toISOString() });
+          const upload = await uploadJobs(jobs, {
+            ...config.api, apiUrl, env, fetchImpl,
             continueOnFailure: preview.stores.length > 1,
             onResult: event => appendAuditEvent(preview.audit.directory, { event: 'upload_batch', ...event }),
             log() {},
           });
+          const outcome = { ...upload, ...report, skippedBatches: preview.plan.jobs.length - upload.results.length };
+          const { acceptedBatches, rejectedBatches, unknownBatches, stopped, skippedBatches, skippedStores, skippedAuthentication } = outcome;
+          const uploadSummary = { acceptedBatches, rejectedBatches, unknownBatches, stopped, skippedBatches, skippedStores, skippedAuthentication };
           await writePrivateJson(path.join(preview.audit.directory, 'result.json'), outcome);
-          await appendAuditEvent(preview.audit.directory, {
-            event: 'send_completed',
-            acceptedBatches: outcome.acceptedBatches,
-            rejectedBatches: outcome.rejectedBatches,
-            unknownBatches: outcome.unknownBatches,
-            stopped: outcome.stopped,
-          });
+          await appendAuditEvent(preview.audit.directory, { event: 'send_completed', ...uploadSummary });
           await updateAuditManifest(preview, {
-            status: outcome.stopped ? 'send_stopped' : 'send_completed',
-            sendCompletedAt: new Date().toISOString(),
-            uploadSummary: {
-              acceptedBatches: outcome.acceptedBatches,
-              rejectedBatches: outcome.rejectedBatches,
-              unknownBatches: outcome.unknownBatches,
-              stopped: outcome.stopped,
-            },
+            status: stopped ? 'send_stopped' : !jobs.length ? 'send_not_sent'
+              : skippedStores || rejectedBatches || unknownBatches ? 'send_completed_with_incidents' : 'send_completed',
+            sendCompletedAt: new Date().toISOString(), uploadSummary,
           });
           return json(response, 200, { ...outcome, outputDirectory: preview.audit.directory });
         } catch (error) {
@@ -1939,12 +1855,14 @@ export function createPromoServer(options = {}) {
           catch { /* El error original conserva prioridad; los archivos previos siguen disponibles. */ }
           error.auditDirectory = preview.audit.directory;
           throw error;
-        }
+        } finally { preview.inProgress = false; }
       }
       if (request.method === 'POST' && url.pathname === '/api/query-task') {
         const body = await readJson(request);
         const store = requireStore(body.storeId, runtimeConfig.stores);
-        const token = (await resolveTokens([store], body.authToken, sorianaSftp)).get(store.id);
+        const { tokens, errors } = await resolveTokens([store], body.authToken, sorianaSftp);
+        if (errors.has(store.id)) throw new Error(errors.get(store.id));
+        const token = tokens.get(store.id);
         const taskId = String(body.taskId ?? '').trim();
         if (!/^\d{1,64}$/.test(taskId)) throw new Error('El Task ID debe contener únicamente dígitos.');
         return json(response, 200, await queryPromotionTask({
@@ -1957,7 +1875,7 @@ export function createPromoServer(options = {}) {
         pruneTaskQueryJobs();
         const now = Date.now();
         const id = randomUUID();
-        const stores = [...new Map(tasks.map(task => [task.store.id, task.store])).values()];
+        const stores = queryStores(tasks);
         const job = {
           id,
           status: 'running',
@@ -2014,10 +1932,10 @@ export function createPromoServer(options = {}) {
       if (request.method === 'POST' && url.pathname === '/api/query-tasks') {
         const body = await readJson(request);
         const tasks = prepareTaskQueries(body.tasks, runtimeConfig.stores);
-        const stores = [...new Map(tasks.map(task => [task.store.id, task.store])).values()];
-        const tokens = await resolveTokens(stores, body.authToken, sorianaSftp);
+        const stores = queryStores(tasks);
+        const access = await resolveTokens(stores, body.authToken, sorianaSftp);
         return json(response, 200, await executeTaskQueries({
-          tasks, tokens, apiUrl: configuredApiUrl, fetchImpl,
+          tasks, ...access, apiUrl: configuredApiUrl, fetchImpl,
         }));
       }
       json(response, 404, { error: 'Ruta no encontrada.' });

@@ -1944,6 +1944,17 @@ tbody tr:hover { background:#fcfaf7; }
 .store-picker-footer span { display:flex; gap:10px; }
 .preview-data { margin:16px 0; }
 .preview-data summary { color:#294b6d; font-size:13px; font-weight:650; cursor:pointer; }
+.result.with-incidents { background:#fff7ec; color:#823807; border:1px solid #edc59b; }
+.result a { color:inherit; font-weight:650; }
+.result>div { margin-top:6px; }
+.result>small,.omitted-stores small { display:block; margin-top:4px; overflow-wrap:anywhere; }
+.omitted-stores { padding-block:8px; }
+.omitted-stores ul { list-style:none; padding:0; margin:8px 0; max-height:280px; overflow:auto; border:1px solid #edc59b; border-radius:8px; background:white; color:var(--ink); }
+.omitted-stores li { display:grid; grid-template-columns:1fr 1.25fr; gap:8px 18px; padding:12px; }
+.omitted-stores li+li { border-top:1px solid var(--line); }
+@media(max-width:670px){
+  .omitted-stores li { grid-template-columns:1fr; }
+}
 @media(max-width:880px){
   .directory-table tr>:last-child:not([colspan]) { width:145px; }
   .directory-table :is(th,td) { padding:10px 12px; }
