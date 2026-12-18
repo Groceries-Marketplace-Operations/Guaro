@@ -3,7 +3,6 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AutoOpenStatus, Prisma } from '@prisma/client';
 import { Job, Queue } from 'bullmq';
-import { decrypt } from '../common/crypto.util';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   BATCH_SIZE,
@@ -12,7 +11,7 @@ import {
   sleep,
 } from '../queue/handlers/didi-food.util';
 import { WebhookSenderService } from '../webhooks/webhook-sender.service';
-import { OpeningEvidence, openingFailure, requestOpening } from './auto-open-verification';
+import { OpeningEvidence, openingFailure, openingSecret, requestOpening } from './auto-open-verification';
 import { AutoOpenSelectionService } from './auto-open-selection.service';
 import { StoreOpeningGuardService } from './store-opening-guard.service';
 import { isEmergencyConflict } from './store-emergency-status';
@@ -575,7 +574,7 @@ export class AutoOpenProcessor extends WorkerHost {
       previous.forEach(row => count(row.outcome));
       const app = brand.application && !brand.application.deletedAt ? brand.application : null;
       const key = this.config.get<string>('APP_SECRET_ENCRYPTION_KEY') ?? '';
-      const secret = app && !execution.dryRun && key ? decrypt(app.appSecret, key) : app?.appSecret ?? '';
+      const secret = app && !execution.dryRun ? openingSecret(app.appSecret, key) : null;
 
       await this.prisma.autoOpenBrandExecution.update({
         where: { id: brandRunId }, data: { totalShops, shopsUnverified: metrics.shopsUnverified },
@@ -614,6 +613,10 @@ export class AutoOpenProcessor extends WorkerHost {
           }
           if (execution.dryRun) {
             record(shop, { outcome: 'simulation', reason: 'simulation' });
+            continue;
+          }
+          if (!secret) {
+            record(shop, { outcome: 'failed', reason: 'auth' });
             continue;
           }
           let stage: 'auth' | 'guard' | 'write' = 'auth';

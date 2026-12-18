@@ -2,11 +2,10 @@ import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { ConfigService } from '@nestjs/config';
 import { AutoOpenStatus, Prisma } from '@prisma/client';
 import { Job } from 'bullmq';
-import { decrypt } from '../common/crypto.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { BATCH_SIZE, COOLDOWN_BATCH_MS, getAuthToken, sleep } from '../queue/handlers/didi-food.util';
 import { AutoOpenProcessor, MAX_RECORDED_SHOP_ERRORS, serializedShopErrors } from './auto-open.processor';
-import { OpeningEvidence, OpeningShop, verifyOpening } from './auto-open-verification';
+import { OpeningEvidence, OpeningShop, openingSecret, verifyOpening } from './auto-open-verification';
 
 const READ_CONCURRENCY = 3;
 
@@ -45,10 +44,10 @@ export class AutoOpenVerificationProcessor extends WorkerHost {
       });
       const app = brand?.application;
       const key = this.config.get<string>('APP_SECRET_ENCRYPTION_KEY');
+      const secret = app && !app.deletedAt ? openingSecret(app.appSecret, key) : null;
       const check = async (shop: OpeningShop): Promise<OpeningEvidence> => {
         try {
-          if (app && !app.deletedAt) {
-            const secret = key ? decrypt(app.appSecret, key) : app.appSecret;
+          if (app && secret) {
             const token = await getAuthToken(app.appId, secret, shop.appShopId, AbortSignal.timeout(30_000));
             return await verifyOpening(shop, token);
           }

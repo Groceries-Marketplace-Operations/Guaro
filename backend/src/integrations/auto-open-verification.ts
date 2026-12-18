@@ -1,3 +1,4 @@
+import { decrypt } from '../common/crypto.util';
 import { DIDI_BASE, fetchWithEndpointContext, parseJsonKeepingIds } from '../queue/handlers/didi-food.util';
 
 export type OpeningShop = { shopId: string; appShopId: string; name?: string | null };
@@ -8,6 +9,16 @@ export interface OpeningEvidence {
   outcome: OpeningOutcome;
   reason: OpeningReason;
   code?: string;
+}
+
+// Decrypt once per brand. A missing key or an invalid ciphertext must never be sent to DiDi.
+export function openingSecret(ciphertext: string, key: string | undefined) {
+  if (!key) return null;
+  try {
+    return decrypt(ciphertext, key) || null;
+  } catch {
+    return null;
+  }
 }
 
 // Only persist safe codes. Transport errors and provider messages can include token URLs.

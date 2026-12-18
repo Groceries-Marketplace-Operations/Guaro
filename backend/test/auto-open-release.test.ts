@@ -1,3 +1,4 @@
+import { encrypt } from '../src/common/crypto.util';
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { AutoOpenStatus } from '@prisma/client';
@@ -39,6 +40,7 @@ function fixture(
   crProtected = false,
   guardCr = false,
 ) {
+  const encryptionKey = 'ab'.repeat(32);
   const queued: Array<{ name: string; data: { executionId: string; brandRunId: string } }> = [];
   const notifications: Array<{ webhookId: string; payload: any }> = [];
   const execution: Record<string, any> = {
@@ -123,7 +125,7 @@ function fixture(
     brand: {
       findFirst: async () => ({
         id: 'brand-1', brandName: 'Test Brand',
-        application: { appId: 'app-1', appSecret: 'secret', deletedAt: null },
+        application: { appId: 'app-1', appSecret: encrypt('secret', encryptionKey), deletedAt: null },
         shops: [{ id: 'shop-uuid-1', shopId: '5700000000000000001', appShopId: 'shop-external-1' }],
       }),
     },
@@ -133,7 +135,8 @@ function fixture(
     },
     $transaction: async (operations: Array<Promise<unknown>>) => Promise.all(operations),
   };
-  const config = { get: (key: string) => key === 'AUTO_OPEN_REMOTE_WRITE_ENABLED' && serverWritesEnabled ? 'true' : '' };
+  const config = { get: (key: string) => key === 'APP_SECRET_ENCRYPTION_KEY'
+    ? encryptionKey : key === 'AUTO_OPEN_REMOTE_WRITE_ENABLED' && serverWritesEnabled ? 'true' : '' };
   const webhooks = {
     sendToWebhook: async (targetWebhookId: string, payload: any) => {
       notifications.push({ webhookId: targetWebhookId, payload });
@@ -165,7 +168,7 @@ function fixture(
       verificationQueue as never,
     );
   return {
-    processor, checks, verifier: new AutoOpenVerificationProcessor(prisma as never, config as never, processor),
+    processor, config, checks, verifier: new AutoOpenVerificationProcessor(prisma as never, config as never, processor),
     execution, brandRuns, queued, notifications, results,
   };
 }
@@ -523,4 +526,17 @@ test('verification auth failure preserves the accepted write as unverified', asy
   assert.equal(value.execution.shopsFailed, 0);
   assert.equal(value.execution.status, 'partial_success');
   assert.doesNotMatch(JSON.stringify(value.results), /sensitive-data/);
+});
+
+test('Auto Open does not contact the provider without a decryption key', async t => {
+  const original = global.fetch;
+  t.after(() => { global.fetch = original; });
+  const calls: Array<{ url: string; method: string }> = [];
+  global.fetch = successfulDidiFetch(calls) as typeof fetch;
+  const value = fixture(false, true);
+  value.config.get = key => key === 'AUTO_OPEN_REMOTE_WRITE_ENABLED' ? 'true' : '';
+  await prepareAndRunBrand(value);
+  assert.equal(calls.length, 0);
+  assert.equal(value.results[0].reason, 'auth');
+  assert.equal(value.execution.shopsFailed, 1);
 });
