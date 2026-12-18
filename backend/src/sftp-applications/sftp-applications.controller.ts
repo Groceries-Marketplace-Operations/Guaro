@@ -8,6 +8,7 @@ import { Permissions } from '../access-control/permissions.decorator';
 import { JwtUser } from '../auth/types/jwt-user.interface';
 import { CreateSftpApplicationDto } from './dto/create-sftp-application.dto';
 import { UpdateSftpApplicationDto } from './dto/update-sftp-application.dto';
+import { RequireWriteAccess } from '../auth/guards/write-access.guard';
 import { SftpApplicationsService } from './sftp-applications.service';
 
 @Controller('sftp-applications')
@@ -37,25 +38,25 @@ export class SftpApplicationsController {
   }
 
   @Post()
-  @Permissions('sftp_applications.update')
+  @RequireWriteAccess('sftp_applications.update')
   create(@Body() dto: CreateSftpApplicationDto, @CurrentUser() user: JwtUser) {
     return this.service.create(dto, user.id);
   }
 
   @Patch(':id')
-  @Permissions('sftp_applications.update')
+  @RequireWriteAccess('sftp_applications.update')
   update(@Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateSftpApplicationDto, @CurrentUser() user: JwtUser) {
     return this.service.update(id, dto, user.id);
   }
 
   @Delete(':id')
-  @Permissions('sftp_applications.update')
+  @RequireWriteAccess('sftp_applications.update')
   remove(@Param('id') id: string) {
     return this.service.remove(id);
   }
 
   @Post(':id/test')
-  @Permissions('sftp_applications.test')
+  @RequireWriteAccess('sftp_applications.test')
   test(@Param('id') id: string) {
     return this.service.testConnection(id);
   }

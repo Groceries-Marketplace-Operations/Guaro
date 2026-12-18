@@ -8,7 +8,7 @@ import SearchableSelect from '../../components/ui/SearchableSelect';
 import StatusBadge from '../../components/ui/StatusBadge';
 import { tasksApi } from '../../api';
 import { useAuth } from '../../auth/AuthContext';
-import { hasPermission } from '../../auth/permissions';
+import { canStartTask } from '../../auth/permissions';
 import { useT, useLang } from '../../i18n';
 import { hoursLabel } from './hours-ui';
 import type { Account, Country, Task, TaskStatus, Paginated } from '../../types';
@@ -37,7 +37,7 @@ export default function TasksList() {
     moreResultsLabel: t('common.moreSearchResults'),
   };
   const canReassign = account?.roles.some(role => role === 'admin' || role === 'super_admin') ?? false;
-  const canCreate = hasPermission(account, 'tasks.create') && !account?.roles.includes('director');
+  const canCreate = canStartTask(account);
   const sectionFilterStorageKey = account ? `tequila.tasks.section-filter.${account.id}` : null;
   const urlQuery = searchParams.get('q') ?? '';
   const [q, setQ] = useState(urlQuery);

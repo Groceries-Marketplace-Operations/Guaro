@@ -64,7 +64,7 @@ test('every authorized role sees the same integrated brands regardless of OP', a
     { ...brand, _count: { shops: 2 } }, { ...brand, brandId: 'bad', _count: { shops: 1 } },
   ]);
   const validation = { assertTaskTypeAccess: async () => ({
-    stepDefinitions: [{ handler: { name: BUSINESS_HOURS_HANDLER } }],
+    active: true, stepDefinitions: [{ executionType: 'automatic', handler: { name: BUSINESS_HOURS_HANDLER } }],
   }) };
   const controller = new SpecialHoursController({} as never, {} as never, validation as never, service);
   for (const role of ['user', 'bpo', 'director', 'admin', 'super_admin'] as const) {
@@ -138,7 +138,7 @@ test('forged, inactive or reassigned shops, revoked brands and changed expansion
 test('catalog and template routes check task access and exclude both classic tasks', async () => {
   const validation = { assertTaskTypeAccess: async (type: string) => {
     if (type === 'restricted') throw new Error('Access denied');
-    return { stepDefinitions: [{ handler: { name: type } }] };
+    return { active: true, stepDefinitions: [{ executionType: 'automatic', handler: { name: type } }] };
   } };
   const controller = new SpecialHoursController({} as never, {} as never, validation as never, {} as never);
   for (const type of ['restricted', 'schedule_update_permanent', 'schedule_update_dates']) {

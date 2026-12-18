@@ -5,6 +5,9 @@ import Topbar from '../../components/layout/Topbar';
 import ValidationAssistant from '../../components/tasks/ValidationAssistant';
 import SearchableSelect from '../../components/ui/SearchableSelect';
 import { taskTypesApi, brandsApi, tasksApi, appConfigApi } from '../../api';
+import { useAuth } from '../../auth/AuthContext';
+import { hasPermission } from '../../auth/permissions';
+import { creationCopy, creationError, creationScope, useCreationCatalog } from './taskCreation';
 import { useT, useLang } from '../../i18n';
 import { hoursLabel } from './hours-ui';
 import type { TaskType, FormField, Brand, Shop, FileValidationResult } from '../../types';
@@ -438,10 +441,10 @@ export default function NewTaskPage() {
   };
   const { min: schedMin, max: schedMax } = useMemo(() => getSchedulingBounds(), []);
 
-  const [selectedTTId, setSelectedTTId] = useState<string | null>(null);
+  const [pickedTypeId, setPickedTypeId] = useState<string | null>(null);
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(new Set());
   const [typeSearch, setTypeSearch] = useState('');
-  const [mobileTypePickerOpen, setMobileTypePickerOpen] = useState(true);
+  const [mobileTypePickerOpen, setMobileTypePickerOpen] = useState(false);
   const [scheduledStart, setScheduledStart] = useState('');
   const [formValues, setFormValues] = useState<Record<string, FieldValue>>({});
   const [urlErrors, setUrlErrors] = useState<Record<string, string>>({});
@@ -454,28 +457,26 @@ export default function NewTaskPage() {
   const [downloadingCommercialTemplate, setDownloadingCommercialTemplate] = useState(false);
 
   const {lang}=useLang();
-  const { data: taskTypesResult } = useQuery<{ data: TaskType[] }>({
-    queryKey: ['task-types', { page: 1, limit: 200 }],
-    queryFn: () => taskTypesApi.catalog({ page: 1, limit: 200 }).then(r => r.data as { data: TaskType[] }),
-  });
-  const taskTypes: TaskType[] = useMemo(() => taskTypesResult?.data ?? [], [taskTypesResult?.data]);
+  const { account } = useAuth();
+  const canViewTasks = hasPermission(account, 'tasks.view');
+  const hoursOnly = !hasPermission(account, 'tasks.create');
+  const [createdId, setCreatedId] = useState('');
+  const catalog = useCreationCatalog(account);
+  const taskTypes = useMemo(() => catalog.data ?? [], [catalog.data]);
+  const requested = searchParams.get('taskType');
 
-  useEffect(() => {
-    if (selectedTTId || taskTypes.length === 0) return;
-    const requested = searchParams.get('taskType');
-    if (!requested) return;
-    const match = taskTypes.find(type => type.id === requested || type.name === requested);
-    if (match) {
-      setSelectedTTId(match.id);
-      setMobileTypePickerOpen(false);
-    }
-  }, [searchParams, selectedTTId, taskTypes]);
+  const initialType = requested
+    ? taskTypes.find(type => type.id === requested || type.name === requested)
+    : hoursOnly && taskTypes.length === 1 ? taskTypes[0] : null;
+  const selectedTTId = pickedTypeId ?? initialType?.id;
 
-  const { data: selectedTT = null } = useQuery<TaskType>({
-    queryKey: ['task-type', selectedTTId],
-    queryFn: () => taskTypesApi.catalogItem(selectedTTId!).then(r => r.data as TaskType),
-    enabled: !!selectedTTId,
+  const selectedAllowed = !catalog.isError && taskTypes.some(type => type.id === selectedTTId);
+  const detail = useQuery<TaskType>({
+    queryKey: ['task-type', selectedTTId, 'for-creation', creationScope(account)],
+    queryFn: () => taskTypesApi.catalogItem(selectedTTId!, { forCreation: true }).then(r => r.data as TaskType),
+    enabled: selectedAllowed,
   });
+  const selectedTT = selectedAllowed && !detail.isError ? detail.data : undefined;
 
   const fields: FormField[] = useMemo(
     () => [...(selectedTT?.formFields ?? [])].sort((a, b) => a.order - b.order),
@@ -551,7 +552,8 @@ export default function NewTaskPage() {
   const selectedTypeLabel = originalTypeLabel==='🧪 Business Hours Update' ? hoursLabel(originalTypeLabel,lang) : originalTypeLabel;
 
   const pickTaskType = (tt: TaskType) => {
-    setSelectedTTId(tt.id);
+    setCreatedId('');
+    setPickedTypeId(tt.id);
     setMobileTypePickerOpen(false);
     setFormValues({});
     setUrlErrors({});
@@ -655,7 +657,8 @@ export default function NewTaskPage() {
       };
       const res = await tasksApi.create(payload);
       const created = res.data as { id: string };
-      nav(`/tasks/${created.id}`);
+      if (canViewTasks) nav(`/tasks/${created.id}`);
+      else setCreatedId(created.id);
     } catch (ex) {
       setErr(errMsg(ex));
     } finally {
@@ -989,10 +992,17 @@ export default function NewTaskPage() {
   const validFiles = fileFields.filter(f => !!(formValues[f.id] as FileFieldValue | undefined)?.tempPath).length;
   const hoursHandler = selectedTT?.stepDefinitions?.length===1 ? selectedTT.stepDefinitions[0].handler?.name : undefined;
   const supportsBulkHours = hoursHandler==='schedule_update_business_hours';
+  const failedQuery = catalog.isError ? catalog : selectedAllowed && detail.isError ? detail : null;
+  const unavailable = selectedTTId
+    ? !selectedAllowed || (hoursOnly && !!selectedTT && !supportsBulkHours)
+    : !!requested;
 
   return (
     <>
-      <Topbar breadcrumb={[{ label: t('nav.tasks'), href: '/tasks' }, { label: t('pages.newTask.breadcrumb') }]} />
+      <Topbar breadcrumb={[
+        ...(canViewTasks ? [{ label: t('nav.tasks'), href: '/tasks' }] : []),
+        { label: t('pages.newTask.breadcrumb') },
+      ]} />
 
       <div className="new-task-layout">
 
@@ -1016,7 +1026,7 @@ export default function NewTaskPage() {
           </div>
 
           <nav className="new-task-type-list" aria-label={t('pages.newTask.taskTypesHeader')}>
-          {taskTypes.length === 0 && <p className="new-task-type-empty">{t('pages.newTask.noTaskTypes')}</p>}
+          {catalog.isSuccess && taskTypes.length === 0 && <p className="new-task-type-empty">{t('pages.newTask.noTaskTypes')}</p>}
           {taskTypes.length > 0 && visibleSections.length === 0 &&
             <p className="new-task-type-empty">{t('pages.newTask.noMatchingTypes')}</p>}
 
@@ -1054,7 +1064,22 @@ export default function NewTaskPage() {
         </aside>
 
         <main className="new-task-main">
-          {!selectedTT ? (
+          {failedQuery ? (
+            <div className="error-banner" role="alert">
+              {creationError(failedQuery.error, lang)}{' '}
+              <button className="btn btn-ghost btn-sm" onClick={() => void failedQuery.refetch()}>{t('pages.taskDetail.retry')}</button>
+            </div>
+          ) : catalog.isPending || (selectedAllowed && detail.isPending) ? (
+            <div className="new-task-empty-state" role="status">{t('common.loading')}</div>
+          ) : unavailable || taskTypes.length === 0 ? (
+            <div className="new-task-empty-state" role="status">{creationCopy[lang].unavailable}</div>
+          ) : createdId ? (
+            <div className="new-task-empty-state" role="status">
+              <h1>{creationCopy[lang].created}</h1>
+              <code>{createdId}</code>
+              {selectedTT && <button className="btn btn-ghost" onClick={() => pickTaskType(selectedTT)}>{t('nav.newTask')}</button>}
+            </div>
+          ) : !selectedTT ? (
             <div className="new-task-empty-state">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" width="48" height="48" style={{ opacity: 0.3 }}>
                 <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/>
@@ -1200,7 +1225,7 @@ export default function NewTaskPage() {
               )}
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-                <button className="btn btn-ghost" onClick={() => nav('/tasks')}>{t('pages.newTask.cancelBtn')}</button>
+                <button className="btn btn-ghost" onClick={() => nav(canViewTasks ? '/tasks' : '/')}>{t('pages.newTask.cancelBtn')}</button>
                 <button
                   className="btn btn-primary"
                   style={{ minWidth: 140 }}

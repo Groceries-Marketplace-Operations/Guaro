@@ -4,6 +4,7 @@ import { AccountRole } from '@prisma/client';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
+import { RequireWriteAccess } from '../auth/guards/write-access.guard';
 import { Permissions } from '../access-control/permissions.decorator';
 import { CatalogSyncService } from './catalog-sync.service';
 import { BrandMenuCategoryService } from './brand-menu-category.service';
@@ -36,6 +37,7 @@ export class BrandMenuController {
   }
 
   @Put('categories')
+  @RequireWriteAccess('brands.update')
   @Roles(AccountRole.admin, AccountRole.super_admin)
   replaceCategories(@Param('brandId') brandId: string, @Body() dto: ReplaceBrandMenuCategoriesDto) {
     return this.categories.replace(brandId, dto);

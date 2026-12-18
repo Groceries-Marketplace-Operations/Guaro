@@ -6,6 +6,8 @@ import Modal from '../../components/ui/Modal';
 import Paginator from '../../components/ui/Paginator';
 import StatusBadge from '../../components/ui/StatusBadge';
 import { shopsApi, brandsApi } from '../../api';
+import { useAuth } from '../../auth/AuthContext';
+import { canWriteShops } from '../../auth/shopPermissions';
 import { useT } from '../../i18n';
 import type { Shop, Brand, ShopStatus, Paginated } from '../../types';
 
@@ -106,6 +108,8 @@ const SearchIcon = () => (
 );
 
 export default function ShopsList() {
+  const { account } = useAuth();
+  const canCreate = canWriteShops(account);
   const nav = useNavigate();
   const qc = useQueryClient();
   const t = useT();
@@ -163,9 +167,9 @@ export default function ShopsList() {
                 : t('pages.shopsList.subtitle').replace('{total}', String(total))}
             </p>
           </div>
-          <div className="page-actions">
+          {canCreate && <div className="page-actions">
             <button className="btn btn-primary" onClick={() => setOpen(true)}><PlusIcon /> {t('pages.shopsList.newShop')}</button>
-          </div>
+          </div>}
         </div>
 
         <div className="toolbar">
@@ -212,7 +216,7 @@ export default function ShopsList() {
         </div>
       </main>
 
-      {open && (
+      {canCreate && open && (
         <Modal title={t('pages.shopsList.modalTitle')} onClose={() => setOpen(false)}
           footer={<>
             <button className="btn btn-ghost" onClick={() => setOpen(false)}>{t('common.cancel')}</button>

@@ -7,12 +7,15 @@ import Paginator from '../../components/ui/Paginator';
 import StatusBadge from '../../components/ui/StatusBadge';
 import { brandsApi, forcedOpenApi } from '../../api';
 import { useAuth } from '../../auth/AuthContext';
+import { hasPermission } from '../../auth/permissions';
 import type { Brand, ForcedOpenOperation, Paginated } from '../../types';
 
 export default function ForcedOpenStoresPage() {
   const { account } = useAuth();
   const qc = useQueryClient();
   const isAdmin = account?.roles.some(role => role === 'admin' || role === 'super_admin');
+  const canExecute = isAdmin && hasPermission(account, 'integrations.forced_open.execute');
+  const canSelectBrand = hasPermission(account, 'brands.view');
   const [page, setPage] = useState(1);
   const [open, setOpen] = useState(false);
   const [detail, setDetail] = useState<ForcedOpenOperation | null>(null);
@@ -25,7 +28,7 @@ export default function ForcedOpenStoresPage() {
   const { data: brandsResult } = useQuery<{ data: Brand[] }>({
     queryKey: ['brands-forced-open'],
     queryFn: () => brandsApi.list({ page: 1, limit: 2000 }).then(response => response.data),
-    enabled: !!isAdmin,
+    enabled: !!canExecute && canSelectBrand && open,
   });
   const { data, isLoading } = useQuery<Paginated<ForcedOpenOperation>>({
     queryKey: ['forced-open', page],
@@ -80,8 +83,9 @@ export default function ForcedOpenStoresPage() {
           <h1>Forced Open Stores</h1>
           <p>Abre tiendas inmediatamente por marca o por una lista específica de shop_ids.</p>
         </div>
-        <button className="btn btn-primary" onClick={() => { setOpen(true); setError(''); }}>+ Nueva apertura</button>
+        {canExecute && canSelectBrand && <button className="btn btn-primary" onClick={() => { setOpen(true); setError(''); }}>+ Nueva apertura</button>}
       </div>
+      {canExecute && !canSelectBrand && <p className="alert alert-info">Para seleccionar una marca, solicita acceso de consulta a Marcas y tiendas.</p>}
       <div className="alert" style={{ marginBottom: 18, borderColor: 'var(--amber-border)', background: 'var(--amber-bg)', color: 'var(--amber-text)' }}>
         Esta acción cambia tiendas reales a Online mediante POST /v1/shop/shop/setStatus. La ejecución continúa en el servidor aunque cierres el navegador y utiliza únicamente tiendas almacenadas localmente.
       </div>
@@ -104,7 +108,7 @@ export default function ForcedOpenStoresPage() {
       </table><Paginator page={page} total={data?.total ?? 0} limit={20} onChange={setPage} /></div>
     </main>
 
-    {open && <Modal title="Nueva apertura forzada" onClose={() => setOpen(false)} footer={<>
+    {canExecute && canSelectBrand && open && <Modal title="Nueva apertura forzada" onClose={() => setOpen(false)} footer={<>
       <button className="btn btn-ghost" onClick={() => setOpen(false)}>Cancelar</button>
       <button className="btn btn-primary" disabled={create.isPending || !form.brandId || (form.mode === 'shop_list' && shopIds.length === 0)} onClick={submit}>
         {create.isPending ? 'Programando…' : 'Abrir ahora'}

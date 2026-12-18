@@ -5,12 +5,14 @@ import Topbar from '../../components/layout/Topbar';
 import Modal from '../../components/ui/Modal';
 import StatusBadge from '../../components/ui/StatusBadge';
 import Paginator from '../../components/ui/Paginator';
-import { brandsApi, shopsApi, tasksApi, taskTypesApi, accountsApi, appConfigApi } from '../../api';
+import { brandsApi, shopsApi, tasksApi, accountsApi, appConfigApi } from '../../api';
 import type { AppConfigOption } from '../../types';
 import { useAuth } from '../../auth/AuthContext';
-import { hasPermission } from '../../auth/permissions';
-import { useT } from '../../i18n';
-import type { Brand, BrandItem, BrandMenuCategory, BrandPromotion, Shop, Task, TaskType, Paginated } from '../../types';
+import { canStartTask, hasPermission } from '../../auth/permissions';
+import { canWriteShops } from '../../auth/shopPermissions';
+import { useLang, useT } from '../../i18n';
+import { creationCopy, creationError, useCreationCatalog } from '../tasks/taskCreation';
+import type { Brand, BrandItem, BrandMenuCategory, BrandPromotion, Shop, Task, Paginated } from '../../types';
 import BrandApplicationPanel from './BrandApplicationPanel';
 
 const COUNTRY_EMOJI: Record<string, string> = { MX: '🇲🇽', CO: '🇨🇴', CR: '🇨🇷' };
@@ -145,9 +147,15 @@ export default function BrandDetail() {
   const qc = useQueryClient();
   const { account } = useAuth();
   const t = useT();
+  const { lang } = useLang();
   const roles = account?.roles ?? [];
   const isAdmin = roles.some(r => r === 'admin' || r === 'super_admin');
-  const canLinkApplication = isAdmin && hasPermission(account, 'brands.update');
+  const canManageBrand = isAdmin && hasPermission(account, 'brands.update');
+  const canChangeOwner = canManageBrand && hasPermission(account, 'config.users');
+  const canEditShops = canWriteShops(account);
+  const canViewTasks = hasPermission(account, 'tasks.view');
+  const canCreate = canStartTask(account);
+  const canCreateGeneral = hasPermission(account, 'tasks.create');
   const isBpo   = roles.some(r => r === 'bpo') && !isAdmin;
 
   const [tab, setTab] = useState<'shops' | 'menu' | 'promotions' | 'tasks'>('shops');
@@ -162,6 +170,7 @@ export default function BrandDetail() {
   const [taskTypeId, setTaskTypeId] = useState('');
   const [savingTask, setSavingTask] = useState(false);
   const [taskErr, setTaskErr] = useState('');
+  const [createdId, setCreatedId] = useState('');
   const [openEdit, setOpenEdit] = useState(false);
   const [editForm, setEditForm] = useState({
     brandId: '', brandName: '', category: '',
@@ -201,8 +210,9 @@ export default function BrandDetail() {
   });
 
   const { data: tasksResult } = useQuery<Paginated<Task>>({
-    queryKey: ['tasks', { brandId: id, limit: 100 }],
+    queryKey: ['tasks', { brandId: id, limit: 100 }, account?.id],
     queryFn: () => tasksApi.list({ brandId: id, limit: 100 }).then(r => r.data as Paginated<Task>),
+    enabled: canViewTasks,
   });
 
   const shops = useMemo(() => shopsResult?.data ?? [], [shopsResult?.data]);
@@ -242,17 +252,15 @@ export default function BrandDetail() {
   });
   const promotions = promotionResult?.data ?? [];
 
-  const { data: typesResult } = useQuery<Paginated<TaskType>>({
-    queryKey: ['task-types'],
-    queryFn: () => taskTypesApi.catalog({ page: 1, limit: 200 }).then(r => r.data as Paginated<TaskType>),
-  });
-  const types = (typesResult?.data ?? []).filter(type => type.active);
+  const catalog = useCreationCatalog(account, openTask || (canCreateGeneral && tab === 'promotions'));
+  const types = catalog.isSuccess ? catalog.data : [];
+  const chosenType = types.find(type => type.id === taskTypeId);
   const brandPromotionTaskType = types.find(type => type.name === 'Download Brand Promotions Information');
 
   const { data: bposResult } = useQuery<{ data: { id: string; name: string; email: string }[] }>({
     queryKey: ['accounts', { role: 'bpo' }],
     queryFn: () => accountsApi.list({ role: 'bpo', limit: 200 }).then(r => r.data as { data: { id: string; name: string; email: string }[] }),
-    enabled: openChangeOp,
+    enabled: canChangeOwner && openChangeOp,
   });
   const bpos = bposResult?.data ?? [];
 
@@ -263,17 +271,23 @@ export default function BrandDetail() {
   });
 
   const isBpoOp = isBpo && !!brand && brand.owner?.id === account?.id;
-  const canEdit = isAdmin || isBpoOp;
-  const canAddShop = isAdmin || isBpo;
+  const canEdit = canManageBrand || (isBpoOp && hasPermission(account, 'brands.update'));
 
   const createTask = async () => {
-    if (!taskTypeId) return;
+    if (!chosenType || !canCreate) return;
+    if (chosenType.businessHours) {
+      setOpenTask(false);
+      nav('/tasks/new?taskType=' + encodeURIComponent(chosenType.id));
+      return;
+    }
+    if (!canCreateGeneral) return;
     setSavingTask(true); setTaskErr('');
     try {
       const res = await tasksApi.create({ taskTypeId, brandId: id });
       qc.invalidateQueries({ queryKey: ['tasks'] });
       setOpenTask(false);
-      nav(`/tasks/${res.data.id}`);
+      if (canViewTasks) nav(`/tasks/${res.data.id}`);
+      else setCreatedId(res.data.id);
     } catch (ex: unknown) {
       const e = ex as { response?: { data?: { message?: string | string[] } } };
       const msg = e.response?.data?.message;
@@ -306,7 +320,7 @@ export default function BrandDetail() {
         pickingMode:     (editForm.pickingMode     || null) as string | null,
         paymentMode:     (editForm.paymentMode     || null) as string | null,
       };
-      if (editForm.kaType) payload.kaType = editForm.kaType;
+      if (canManageBrand && editForm.kaType) payload.kaType = editForm.kaType;
       if (isAdmin && editForm.brandId) payload.brandId = editForm.brandId;
       await brandsApi.update(id!, payload);
       await refetchBrand();
@@ -474,11 +488,12 @@ export default function BrandDetail() {
             {canEdit && (
               <button className="btn btn-ghost" onClick={openEditModal}>{t('pages.brandDetail.editBrand')}</button>
             )}
-            <button className="btn btn-primary" onClick={() => { setTaskTypeId(''); setTaskErr(''); setOpenTask(true); }}>{t('pages.brandDetail.startTask')}</button>
+            {canCreate && <button className="btn btn-primary" onClick={() => { setCreatedId(''); setTaskTypeId(''); setTaskErr(''); setOpenTask(true); }}>{t('pages.brandDetail.startTask')}</button>}
           </div>
         </div>
 
-        <div className="stat-grid" style={{ gridTemplateColumns: 'repeat(5, 1fr)', marginBottom: 24 }}>
+        {createdId && <p role="status">{creationCopy[lang].created} · <code>{createdId}</code></p>}
+        <div className="stat-grid" style={{ gridTemplateColumns: `repeat(${canViewTasks ? 5 : 4}, 1fr)`, marginBottom: 24 }}>
           <div className="stat-card">
             <div className="s-label">{t('pages.brandDetail.brandId')}</div>
             <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.9rem', fontWeight: 600, marginTop: 4 }}>{brand.brandId}</div>
@@ -488,7 +503,7 @@ export default function BrandDetail() {
             <div className="s-label">{t('pages.brandDetail.ownerOp')}</div>
             <div style={{ fontWeight: 600, marginTop: 4, fontSize: '0.9rem' }}>{brand.owner?.name ?? '—'}</div>
             <div className="s-meta">{brand.owner?.email ?? t('pages.brandDetail.unassigned')}</div>
-            {isAdmin && (
+            {canChangeOwner && (
               <button
                 className="btn btn-ghost btn-sm"
                 style={{ marginTop: 6, fontSize: '0.72rem', padding: '2px 8px' }}
@@ -505,7 +520,7 @@ export default function BrandDetail() {
               {brand.application?.appName ?? <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>{t('pages.brandDetail.appNone')}</span>}
             </div>
             {brand.application && <div className="s-meta td-mono">{brand.application.appId}</div>}
-            {canLinkApplication && (
+            {canManageBrand && (
               <button
                 className="btn btn-ghost btn-sm"
                 style={{ marginTop: 6, fontSize: '0.72rem', padding: '2px 8px' }}
@@ -520,13 +535,13 @@ export default function BrandDetail() {
             <div className="s-label">{t('pages.brandDetail.shops')}</div>
             <div className="s-value">{shops.length}</div>
           </div>
-          <div className="stat-card">
+          {canViewTasks && <div className="stat-card">
             <div className="s-label">{t('pages.brandDetail.tasks')}</div>
             <div className="s-value">{tasks.length}</div>
-          </div>
+          </div>}
         </div>
 
-        {canLinkApplication && <BrandApplicationPanel
+        {canManageBrand && <BrandApplicationPanel
           key={brand.id}
           brand={brand}
           open={openChangeApp}
@@ -557,9 +572,9 @@ export default function BrandDetail() {
           <div className={`tab ${tab === 'shops' ? 'active' : ''}`} onClick={() => setTab('shops')}>
             {t('pages.brandDetail.tabShops').replace('{count}', String(shops.length))}
           </div>
-          <div className={`tab ${tab === 'tasks' ? 'active' : ''}`} onClick={() => setTab('tasks')}>
+          {canViewTasks && <div className={`tab ${tab === 'tasks' ? 'active' : ''}`} onClick={() => setTab('tasks')}>
             {t('pages.brandDetail.tabTasks').replace('{count}', String(tasks.length))}
-          </div>
+          </div>}
           <div className={`tab ${tab === 'menu' ? 'active' : ''}`} onClick={() => setTab('menu')}>
             Menu ({menuResult?.total ?? '—'})
           </div>
@@ -585,7 +600,7 @@ export default function BrandDetail() {
                   {t('pages.brandDetail.shopSearchCount').replace('{shown}', String(visibleShops.length)).replace('{total}', String(shops.length))}
                 </span>
               )}
-              {selectedShopIds.size > 0 && (
+              {canEditShops && selectedShopIds.size > 0 && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 12px', background: 'var(--orange-muted)', borderRadius: 8, border: '1px solid rgba(255,105,0,0.2)' }}>
                   <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--orange-dark)' }}>
                     {t('pages.brandDetail.selected').replace('{count}', String(selectedShopIds.size))}
@@ -620,7 +635,7 @@ export default function BrandDetail() {
                 </div>
               )}
               <div style={{ marginLeft: 'auto' }}>
-                {canAddShop && (
+                {canEditShops && (
                   <button className="btn btn-primary" onClick={() => { setOpenAddShop(true); setShopMode('manual'); setBatchRows([]); setBatchDone(false); setShopErr(''); }}>
                     {t('pages.brandDetail.addShop')}
                   </button>
@@ -632,14 +647,14 @@ export default function BrandDetail() {
               <table>
                 <thead>
                   <tr>
-                    <th style={{ width: 36 }}>
+                    {canEditShops && <th style={{ width: 36 }}>
                       <input
                         type="checkbox"
                         style={{ accentColor: 'var(--orange)', cursor: 'pointer' }}
                         checked={visibleShops.length > 0 && visibleShops.every(shop => selectedShopIds.has(shop.id))}
                         onChange={toggleAllShops}
                       />
-                    </th>
+                    </th>}
                     <th>{t('pages.brandDetail.colShopId')}</th>
                     <th>{t('pages.brandDetail.colAppShopId')}</th>
                     <th>Nombre</th>
@@ -649,18 +664,19 @@ export default function BrandDetail() {
                   </tr>
                 </thead>
                 <tbody>
-                  {shops.length === 0 && <tr><td colSpan={7}><div className="empty-state"><p>{t('pages.brandDetail.noShops')}</p></div></td></tr>}
-                  {shops.length > 0 && visibleShops.length === 0 && <tr><td colSpan={7}><div className="empty-state"><p>{t('pages.brandDetail.noMatchingShops')}</p></div></td></tr>}
+                  {shops.length === 0 && <tr><td colSpan={canEditShops ? 7 : 6}><div className="empty-state"><p>{t('pages.brandDetail.noShops')}</p></div></td></tr>}
+                  {shops.length > 0 && visibleShops.length === 0 && <tr><td colSpan={canEditShops ? 7 : 6}><div className="empty-state"><p>{t('pages.brandDetail.noMatchingShops')}</p></div></td></tr>}
                   {visibleShops.map(s => (
                     <tr key={s.id} style={{ cursor: 'pointer', background: selectedShopIds.has(s.id) ? 'rgba(255,105,0,0.04)' : '' }}>
-                      <td onClick={e => { e.stopPropagation(); toggleShop(s.id); }}>
+                      {canEditShops && <td onClick={e => { e.stopPropagation(); toggleShop(s.id); }}>
                         <input
                           type="checkbox"
                           style={{ accentColor: 'var(--orange)', cursor: 'pointer' }}
                           checked={selectedShopIds.has(s.id)}
+                          onClick={e => e.stopPropagation()}
                           onChange={() => toggleShop(s.id)}
                         />
-                      </td>
+                      </td>}
                       <td className="td-mono" onClick={() => nav(`/shops/${s.id}`)}>{s.shopId}</td>
                       <td className="td-mono" onClick={() => nav(`/shops/${s.id}`)}>{s.appShopId}</td>
                       <td onClick={() => nav(`/shops/${s.id}`)}>{s.name ?? '—'}</td>
@@ -675,7 +691,7 @@ export default function BrandDetail() {
           </>
         )}
 
-        {tab === 'tasks' && (
+        {canViewTasks && tab === 'tasks' && (
           <div className="table-wrap">
             <table>
               <thead>
@@ -707,7 +723,7 @@ export default function BrandDetail() {
                   <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>Commercial upload categories</div>
                   <p className="form-hint" style={{ marginTop: 3 }}>These are the only categories available in the generated Commercial Grocery Menu Upload template.</p>
                 </div>
-                {isAdmin && <button className="btn btn-ghost btn-sm" onClick={openMenuCategoryEditor}>Configure</button>}
+                {canManageBrand && <button className="btn btn-ghost btn-sm" onClick={openMenuCategoryEditor}>Configure</button>}
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
                 {menuCategories.map(category => <span className="badge" key={category.id}>{category.categoryId} · {category.name}</span>)}
@@ -796,20 +812,21 @@ export default function BrandDetail() {
                 {promotionResult?.storesWithPromotions ?? 0} tiendas con promociones
                 {promotionResult?.lastFetchedAt ? ` · Última lectura ${new Date(promotionResult.lastFetchedAt).toLocaleString()}` : ''}
               </span>
-              <button
+              {canCreateGeneral && <button
                 className="btn btn-primary"
                 style={{ marginLeft: 'auto' }}
                 disabled={!brandPromotionTaskType}
                 title={brandPromotionTaskType ? 'Crear tarea de exportación' : 'El tipo de tarea todavía no está disponible'}
                 onClick={() => {
                   if (!brandPromotionTaskType) return;
+                  setCreatedId('');
                   setTaskTypeId(brandPromotionTaskType.id);
                   setTaskErr('');
                   setOpenTask(true);
                 }}
               >
                 Descargar promociones
-              </button>
+              </button>}
             </div>
             <div className="table-wrap">
               <table>
@@ -851,7 +868,7 @@ export default function BrandDetail() {
         )}
       </main>
 
-      {openAddShop && (
+      {canEditShops && openAddShop && (
         <Modal
           title={t('pages.brandDetail.modalAddShop')}
           onClose={() => setOpenAddShop(false)}
@@ -1002,7 +1019,7 @@ export default function BrandDetail() {
         </Modal>
       )}
 
-      {openMenuCategories && (
+      {canManageBrand && openMenuCategories && (
         <Modal
           title="Configure commercial menu categories"
           onClose={() => setOpenMenuCategories(false)}
@@ -1019,7 +1036,7 @@ export default function BrandDetail() {
         </Modal>
       )}
 
-      {openEdit && (
+      {canEdit && openEdit && (
         <Modal
           title={t('pages.brandDetail.modalEditBrand')}
           onClose={() => setOpenEdit(false)}
@@ -1086,30 +1103,36 @@ export default function BrandDetail() {
                 {PAYMENT_MODES.map(v => <option key={v} value={v}>{fmt(v)}</option>)}
               </select>
             </div>
-            <div className="form-group">
+            {canManageBrand && <div className="form-group">
               <label className="form-label">{t('pages.brandDetail.kaTypeLabel')}</label>
               <select className="form-select" value={editForm.kaType}
                 onChange={e => setEditForm(f => ({ ...f, kaType: e.target.value }))}>
                 {KA_TYPES.map(v => <option key={v} value={v}>{v}</option>)}
               </select>
-            </div>
+            </div>}
           </div>
         </Modal>
       )}
 
-      {openTask && (
+      {canCreate && openTask && (
         <Modal title={t('pages.brandDetail.modalStartTask')} onClose={() => setOpenTask(false)}
           footer={<>
             <button className="btn btn-ghost" onClick={() => setOpenTask(false)}>{t('common.cancel')}</button>
-            <button className="btn btn-primary" onClick={createTask} disabled={savingTask || !taskTypeId}>
-              {savingTask ? t('common.creating') : t('pages.brandDetail.startTaskBtn')}
+            <button className="btn btn-primary" onClick={createTask} disabled={savingTask || !chosenType}>
+              {savingTask ? t('common.creating') : chosenType?.businessHours ? creationCopy[lang].openHours : t('pages.brandDetail.startTaskBtn')}
             </button>
           </>}
         >
           {taskErr && <div className="error-banner" style={{ marginBottom: 12 }}>{taskErr}</div>}
+          {catalog.isPending && <p role="status">{t('common.loading')}</p>}
+          {catalog.isError && <div className="error-banner" role="alert">
+            {creationError(catalog.error, lang)}{' '}
+            <button className="btn btn-ghost btn-sm" onClick={() => void catalog.refetch()}>{t('pages.taskDetail.retry')}</button>
+          </div>}
+          {catalog.isSuccess && !types.length && <p role="status">{creationCopy[lang].unavailable}</p>}
           <div className="form-group">
             <label className="form-label">{t('pages.brandDetail.taskTypeLabel')}</label>
-            <select className="form-select" value={taskTypeId} onChange={e => setTaskTypeId(e.target.value)}>
+            <select disabled={!types.length} className="form-select" value={taskTypeId} onChange={e => { setTaskTypeId(e.target.value); setTaskErr(''); }}>
               <option value="">{t('pages.brandDetail.taskTypePlaceholder')}</option>
               {types.map(tp => <option key={tp.id} value={tp.id}>{tp.name}</option>)}
             </select>
@@ -1117,7 +1140,7 @@ export default function BrandDetail() {
         </Modal>
       )}
 
-      {openChangeOp && (
+      {canChangeOwner && openChangeOp && (
         <Modal
           title={t('pages.brandDetail.modalChangeOp')}
           onClose={() => setOpenChangeOp(false)}

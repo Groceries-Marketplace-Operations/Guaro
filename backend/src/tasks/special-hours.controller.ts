@@ -10,6 +10,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { JwtUser } from '../auth/types/jwt-user.interface';
 import { BUSINESS_HOURS_HANDLER } from './business-hours';
+import { BUSINESS_HOURS_PERMISSION, isBusinessHoursPilot } from './task-type-access';
 import { HOURS_FILE_LIMIT } from './special-hours';
 import { HoursReviewService } from './special-hours-review.service';
 import { TaskValidationService } from './task-validation.service';
@@ -20,14 +21,14 @@ const upload = FileInterceptor('file', {storage:memoryStorage(), limits:{fileSiz
 
 @Controller('tasks/special-hours/:taskTypeId')
 @UseGuards(JwtAuthGuard, RolesGuard)
-@Permissions('tasks.create')
+@Permissions('tasks.create', BUSINESS_HOURS_PERMISSION)
 export class SpecialHoursController {
   constructor(private readonly hours: SpecialHoursService, private readonly reviews: HoursReviewService,
     private readonly validation: TaskValidationService, private readonly catalog: HoursCatalogService) {}
 
   private async checkScheduleAccess(type:string,user:JwtUser) {
     const task = await this.validation.assertTaskTypeAccess(type,user);
-    if (!task.stepDefinitions.some(s=>s.handler?.name===BUSINESS_HOURS_HANDLER)) {
+    if (!isBusinessHoursPilot(task)) {
       throw new BadRequestException('Select a business hours task.');
     }
   }

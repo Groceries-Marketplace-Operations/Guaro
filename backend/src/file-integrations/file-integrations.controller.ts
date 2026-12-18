@@ -92,7 +92,16 @@ export class FileIntegrationsController {
   }
 
   @Get('sftp-options')
-  async sftpOptions(@CurrentUser() user: JwtUser) {
+  async sftpOptions(@CurrentUser() user: JwtUser, @Query('kind') kind?: string) {
+    if (kind === FileIntegrationKind.complex_promotion_reader) {
+      await this.assertKindAccess(user, FileIntegrationKind.complex_promotion_reader, 'configure');
+      return this.prisma.sftpApplication.findMany({
+        where: { deletedAt: null, purpose: 'promotions' },
+        select: { id: true, name: true, active: true },
+        orderBy: { name: 'asc' },
+      });
+    }
+    if (kind !== undefined) throw new BadRequestException('Invalid SFTP options kind');
     await this.assertKindAccess(user, FileIntegrationKind.price_filter, 'configure');
     return this.prisma.sftpApplication.findMany({
       where: { deletedAt: null },

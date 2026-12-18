@@ -1,8 +1,8 @@
 import { AccountRole } from '@prisma/client';
 
 const ALL_EDITABLE = [AccountRole.user, AccountRole.bpo, AccountRole.admin, AccountRole.director];
-// Every editable role can receive any permission explicitly. The defaults remain
-// conservative, but the access matrix is the source of truth for customization.
+// Most features can be delegated. Pages with an explicit admin boundary
+// declare that restriction individually so the editor can reflect it.
 const ADMIN = ALL_EDITABLE;
 const ADMIN_DIRECTOR = ALL_EDITABLE;
 const BPO_ADMIN = ALL_EDITABLE;
@@ -19,20 +19,21 @@ export const PERMISSION_CATALOG = [
   { key: 'brands.update', group: 'Catálogo', label: 'Editar brands', description: 'Modificar marcas, responsables y reglas de asignación.', allowedRoles: ADMIN },
   { key: 'brands.delete', group: 'Catálogo', label: 'Eliminar brands', description: 'Eliminar una marca y sus relaciones permitidas.', allowedRoles: ADMIN },
   { key: 'tasks.view', group: 'Tareas', label: 'Tareas', description: 'Consultar tareas de acuerdo con el alcance del rol y sus secciones.', allowedRoles: ALL_EDITABLE },
-  { key: 'tasks.create', group: 'Tareas', label: 'Crear tareas', description: 'Iniciar tareas y usar el asistente de validación.', allowedRoles: ALL_EDITABLE },
-  { key: 'tasks.create_all_sections', group: 'Tareas', label: 'Crear tareas en todas las secciones', description: 'Usar Task Types de cualquier sección al iniciar una tarea, sin ampliar la consulta ni la administración.', allowedRoles: ALL_EDITABLE },
+  { key: 'tasks.create', group: 'Tareas', label: 'Crear tareas', description: 'Iniciar los tipos de tarea activos de las secciones permitidas. Incluye los horarios si la sección correspondiente está habilitada.', allowedRoles: ALL_EDITABLE },
+  { key: 'tasks.create_business_hours', group: 'Tareas', label: 'Horarios · acceso directo al piloto', description: 'Permite usar Business Hours Update para validar, programar y confirmar horarios permanentes y fechas especiales de cualquier marca. Funciona por sí solo. Los demás accesos se conservan.', allowedRoles: ALL_EDITABLE },
+  { key: 'tasks.create_all_sections', group: 'Tareas', label: 'Crear tareas en todas las secciones', description: 'Requiere Crear tareas. Amplía la creación a todos los tipos activos. No es necesario para otorgar solo el piloto de horarios.', allowedRoles: ALL_EDITABLE },
   { key: 'tasks.execute', group: 'Tareas', label: 'Ejecutar pasos', description: 'Iniciar, completar, fallar, bloquear y reintentar pasos.', allowedRoles: BPO_ADMIN },
   { key: 'tasks.assign', group: 'Tareas', label: 'Asignar tareas', description: 'Asignar pasos de tareas a integrantes BPO.', allowedRoles: ADMIN },
-  { key: 'task_types.manage', group: 'Task Types', label: 'Administrar Task Types', description: 'Consultar y configurar tipos, pasos, campos y handlers. Es independiente de los permisos de Tareas.', allowedRoles: ADMIN },
+  { key: 'task_types.manage', group: 'Task Types', label: 'Administrar tipos de tarea', description: 'Los administradores configuran la definición de las tareas de su sección. Para solicitar horarios, usa Tareas.', allowedRoles: [AccountRole.admin] },
   { key: 'bpo.queue', group: 'BPO', label: 'Mi cola BPO', description: 'Ver y trabajar la cola personal de BPO.', allowedRoles: BPO_ADMIN },
   { key: 'bpo.team', group: 'BPO', label: 'Gestión BPO', description: 'Consultar equipos, rendimiento e historial BPO.', allowedRoles: ADMIN_DIRECTOR },
   { key: 'applications.manage', group: 'Administración', label: 'Consultar aplicaciones DiDi', description: 'Consultar aplicaciones API y sus asignaciones.', allowedRoles: BPO_ADMIN },
   { key: 'applications.create', group: 'Administración', label: 'Crear aplicaciones DiDi', description: 'Registrar una nueva aplicación API.', allowedRoles: BPO_ADMIN },
   { key: 'applications.update', group: 'Administración', label: 'Editar aplicaciones DiDi', description: 'Editar aplicaciones y configurar la recepción, aceptación y reenvío de órdenes.', allowedRoles: ADMIN },
   { key: 'applications.delete', group: 'Administración', label: 'Eliminar aplicaciones DiDi', description: 'Eliminar una aplicación API.', allowedRoles: ADMIN },
-  { key: 'sftp_applications.manage', group: 'Administración', label: 'Consultar aplicaciones SFTP', description: 'Consultar credenciales y conexiones SFTP.', allowedRoles: ADMIN },
-  { key: 'sftp_applications.update', group: 'Administración', label: 'Administrar aplicaciones SFTP', description: 'Crear, editar y eliminar conexiones SFTP.', allowedRoles: ADMIN },
-  { key: 'sftp_applications.test', group: 'Administración', label: 'Probar aplicaciones SFTP', description: 'Ejecutar pruebas de conectividad SFTP.', allowedRoles: ADMIN },
+  { key: 'sftp_applications.manage', group: 'Administración', label: 'Consultar aplicaciones SFTP', description: 'Ver conexiones, tipo de archivos y marcas vinculadas.', allowedRoles: [AccountRole.admin] },
+  { key: 'sftp_applications.update', group: 'Administración', label: 'Administrar aplicaciones SFTP', description: 'Crear, editar y eliminar conexiones SFTP y vincular sus marcas.', allowedRoles: [AccountRole.admin] },
+  { key: 'sftp_applications.test', group: 'Administración', label: 'Probar aplicaciones SFTP', description: 'Ejecutar pruebas de conectividad SFTP.', allowedRoles: [AccountRole.admin] },
   { key: 'integrations.forced_open', group: 'Integraciones', label: 'Auto Open Stores', description: 'Consultar pools, reglas y resultados de aperturas.', allowedRoles: ADMIN },
   { key: 'integrations.forced_open.configure', group: 'Integraciones', label: 'Configurar Auto Open', description: 'Crear, editar y eliminar pools de Auto Open.', allowedRoles: ADMIN },
   { key: 'integrations.forced_open.execute', group: 'Integraciones', label: 'Ejecutar Auto Open', description: 'Ejecutar pools y enviar notificaciones.', allowedRoles: ADMIN },

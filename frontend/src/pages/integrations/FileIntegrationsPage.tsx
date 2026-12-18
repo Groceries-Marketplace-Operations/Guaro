@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../../auth/AuthContext';
-import { hasAnyPermission, sftpProcessingConfigurePermissions, sftpProcessingExecutePermissions } from '../../auth/permissions';
+import { hasAnyPermission, hasPermission, sftpProcessingConfigurePermissions, sftpProcessingExecutePermissions } from '../../auth/permissions';
 import Topbar from '../../components/layout/Topbar';
 import Modal from '../../components/ui/Modal';
 import StatusBadge from '../../components/ui/StatusBadge';
-import { fileIntegrationsApi, sftpApplicationsApi } from '../../api';
+import { fileIntegrationsApi } from '../../api';
 import type { FileIntegrationKind, FileIntegrationRule, SftpApplication } from '../../types';
 import TargetedMenuSection from './TargetedMenuSection';
 import CrossAppMenuCopySection from './CrossAppMenuCopySection';
@@ -82,8 +82,12 @@ export default function FileIntegrationsPage({ kind, standaloneSftp = false }: {
   const { account } = useAuth();
   const isFilter = kind === 'price_filter';
   const title = standaloneSftp ? 'Procesamiento SFTP' : isFilter ? 'Custom integrations' : 'Lectura de promociones complejas SFTP';
-  const canConfigure = !standaloneSftp || hasAnyPermission(account, sftpProcessingConfigurePermissions);
-  const canExecute = !standaloneSftp || hasAnyPermission(account, sftpProcessingExecutePermissions);
+  const canConfigure = standaloneSftp
+    ? hasAnyPermission(account, sftpProcessingConfigurePermissions)
+    : kind === 'complex_promotion_reader' && hasPermission(account, 'integrations.promotions_sftp.configure');
+  const canExecute = standaloneSftp
+    ? hasAnyPermission(account, sftpProcessingExecutePermissions)
+    : kind === 'complex_promotion_reader' && hasPermission(account, 'integrations.promotions_sftp.execute');
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<FileIntegrationRule | null>(null);
   const [form, setForm] = useState<RuleForm>(() => initialForm(kind));
@@ -110,11 +114,9 @@ export default function FileIntegrationsPage({ kind, standaloneSftp = false }: {
     refetchInterval: query => (query.state.data as FileIntegrationRule[] | undefined)
       ?.some(rule => rule.executions.some(execution => runningStatuses.has(execution.status))) ? 3000 : 15000,
   });
-  const { data: sftpApps = [], isLoading: sftpAppsLoading, isError: sftpAppsFailed } = useQuery<Pick<SftpApplication, 'id' | 'name' | 'host' | 'active'>[]>({
-    queryKey: ['sftp-applications', 'file-integrations', standaloneSftp ? 'processing-options' : 'catalog-list'],
-    queryFn: () => standaloneSftp
-      ? fileIntegrationsApi.sftpOptions().then(response => response.data)
-      : sftpApplicationsApi.list({ page: 1, limit: 100 }).then(response => response.data.data),
+  const { data: sftpApps = [], isLoading: sftpAppsLoading, isError: sftpAppsFailed } = useQuery<(Pick<SftpApplication, 'id' | 'name' | 'active'> & { host?: string })[]>({
+    queryKey: ['sftp-applications', 'file-integrations', standaloneSftp ? 'processing-options' : 'promotion-options'],
+    queryFn: () => fileIntegrationsApi.sftpOptions(standaloneSftp ? undefined : 'complex_promotion_reader').then(response => response.data),
     enabled: showSftp && canConfigure,
   });
   const availableSftpApps = useMemo(() => [...sftpApps].sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name)), [sftpApps]);
@@ -453,7 +455,7 @@ export default function FileIntegrationsPage({ kind, standaloneSftp = false }: {
             active: selected?.active ? value.active : false,
             sourceScope: selected && value.country === 'MX' && /soriana|city\s*club/i.test(selected.name)
               ? value.sourceScope : 'all' }));
-        }}><option value="">Seleccionar…</option>{availableSftpApps.map(app => <option key={app.id} value={app.id}>{app.name} · {app.host}{!app.active ? ' · Inactiva' : ''}</option>)}</select>
+        }}><option value="">Seleccionar…</option>{availableSftpApps.map(app => <option key={app.id} value={app.id}>{app.name}{app.host && ` · ${app.host}`}{!app.active ? ' · Inactiva' : ''}</option>)}</select>
           {sftpAppsLoading && <p className="form-hint">Cargando cuentas SFTP…</p>}
           {sftpAppsFailed && <p className="form-hint" style={{ color: 'var(--red)' }}>No se pudieron cargar las cuentas SFTP. Actualiza la página e inténtalo de nuevo.</p>}
           {!sftpAppsLoading && !sftpAppsFailed && sftpApps.length === 0 && <p className="form-hint">No hay cuentas SFTP registradas.</p>}

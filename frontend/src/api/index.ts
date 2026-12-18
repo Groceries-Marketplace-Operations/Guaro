@@ -45,7 +45,7 @@ export const taskTypesApi = {
   list: (params?: object) => client.get('/task-types', { params }),
   get: (id: string) => client.get(`/task-types/${id}`),
   catalog: (params?: object) => client.get('/task-types/catalog', { params }),
-  catalogItem: (id: string) => client.get(`/task-types/catalog/${id}`),
+  catalogItem: (id: string, params?: object) => client.get(`/task-types/catalog/${id}`, { params }),
   managementOptions: () => client.get('/task-types/management-options'),
   create: (data: object) => client.post('/task-types', data),
   update: (id: string, data: object) => client.patch(`/task-types/${id}`, data),
@@ -343,7 +343,7 @@ export const sftpApplicationsApi = {
 };
 
 export const fileIntegrationsApi = {
-  sftpOptions: () => client.get('/integrations/file-integrations/sftp-options'),
+  sftpOptions: (kind?: 'complex_promotion_reader') => client.get('/integrations/file-integrations/sftp-options', { params: { kind } }),
   dictionary: () => client.get('/integrations/file-integrations/sftp-dictionary'),
   stockCapabilities: () => client.get('/integrations/file-integrations/stock-capabilities'),
   stockShops: () => client.get('/integrations/file-integrations/stock-shops'),

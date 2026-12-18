@@ -17,7 +17,7 @@ import {
   targetedMenuApi,
   tasksApi,
 } from '../api';
-import { hasPermission } from '../auth/permissions';
+import { canStartTask, hasPermission } from '../auth/permissions';
 import StatusBadge from '../components/ui/StatusBadge';
 import type {
   AutoOpenPool,
@@ -104,7 +104,7 @@ export default function Dashboard() {
     && !account.roles.includes('user'));
   const isSuperAdmin = Boolean(account?.roles.includes('super_admin'));
   const canSeeTasks = hasPermission(account, 'tasks.view');
-  const canCreateTasks = hasPermission(account, 'tasks.create') && !account?.roles.includes('director');
+  const canCreateTasks = canStartTask(account);
   const canSeeCatalog = hasPermission(account, 'brands.view');
   const canSeeAutoOpen = hasPermission(account, 'integrations.forced_open');
   const canSeeTurnOff = hasPermission(account, 'integrations.auto_turn_off');
