@@ -13,6 +13,17 @@ function tokenKey({ accountId, appShopId, brandId, shopId }) {
   return JSON.stringify([accountId, appShopId, brandId, shopId]);
 }
 
+function authenticationMessage(failure) {
+  if (failure?.error === 'ambiguous') return 'El App Shop ID es ambiguo en la cuenta compartida.';
+  if (failure?.error === 'unverified') return 'La tienda no pertenece a la marca elegida en esta cuenta compartida.';
+  if (failure?.error === 'timeout') return 'DiDi no respondió a tiempo al solicitar la autorización de esta tienda.';
+  const errno = String(failure?.errno ?? '');
+  if (errno === '10101') return 'DiDi no encontró autorización para esta tienda. Revisa su vínculo con la aplicación (errno=10101).';
+  return /^-?\d{1,9}$/.test(errno)
+    ? `DiDi rechazó la autenticación de esta tienda (errno=${errno}).`
+    : 'No se pudo verificar la autorización de esta tienda.';
+}
+
 function nonEmpty(value, label) {
   if (typeof value !== 'string' || !value.trim()) throw new Error(`Falta ${label} en la configuración SFTP de Soriana.`);
   return value.trim();
@@ -138,8 +149,10 @@ export function createSorianaSftp(options = {}) {
       const stdout = [];
       const stderr = [];
       let outputBytes = 0;
-      const timeoutMs = command === 'bound-stores-account'
-        ? 390_000
+      // 100 stores, five concurrent workers, 12 seconds per store. The
+      // individual timers must expire first so valid results survive slow peers.
+      const timeoutMs = command === 'bound-stores-account' ? 390_000
+        : ['auth-tokens-accounts', 'auth-tokens'].includes(command) ? 265_000
         : ['download-account-batch', 'replace-account'].includes(command) ? 180_000 : 60_000;
       const outputLimit = command === 'download-account-batch' ? 64 * 1024 * 1024 : 20 * 1024 * 1024;
       const timer = setTimeout(() => child.kill(), timeoutMs);
@@ -153,6 +166,10 @@ export function createSorianaSftp(options = {}) {
       child.on('close', code => {
         clearTimeout(timer);
         if (code !== 0) {
+          if (command === 'auth-tokens' || command === 'auth-tokens-accounts') {
+            reject(new Error('No se pudo validar la cuenta de promociones. Revisa los vínculos de las marcas y actualiza el gestor.'));
+            return;
+          }
           reject(new Error(`La consulta SFTP falló: ${Buffer.concat(stderr).toString('utf8').trim().slice(0, 1000) || `código ${code}`}`));
           return;
         }
@@ -299,7 +316,7 @@ export function createSorianaSftp(options = {}) {
     return response;
   }
 
-  async function getAuthTokens(stores) {
+  async function requestTokens(stores, partial) {
     if (!remoteConfigured) throw new Error('El puente seguro de Tequila es necesario para autenticar múltiples tiendas.');
     if (!Array.isArray(stores) || !stores.length) throw new Error('Selecciona al menos una tienda destino.');
     const selections = stores.map(store => ({
@@ -308,7 +325,15 @@ export function createSorianaSftp(options = {}) {
       brandId: String(store.brandId ?? '').trim(),
       shopId: String(store.shopId ?? '').trim(),
     }));
-    for (const selection of selections) {
+    const hasAccountScope = selections.every(selection => selection.accountId);
+    if (selections.some(selection => Boolean(selection.accountId) !== hasAccountScope)) {
+      throw new Error('La selección mezcla tiendas con y sin una cuenta SFTP asociada.');
+    }
+    const errors = new Map();
+    const tokens = new Map();
+    const byKey = new Map();
+    const keyOf = hasAccountScope ? tokenKey : item => item.appShopId;
+    for (const [index, selection] of selections.entries()) {
       const grant = sharedAccounts.get(selection.accountId.toLowerCase());
       if (directory) {
         const linked = await requirePromotionAccount(selection.accountId);
@@ -316,34 +341,45 @@ export function createSorianaSftp(options = {}) {
           throw new Error('La marca no está autorizada para esta cuenta SFTP.');
         }
       }
-      if (grant && (!grant.brandIds.includes(selection.brandId) || !/^\d{1,64}$/.test(selection.shopId))) {
+      if (grant && !grant.brandIds.includes(selection.brandId)) {
         throw new Error('La tienda o la marca no está autorizada para esta cuenta SFTP.');
       }
+      if (!/^[A-Za-z0-9]{1,64}$/.test(selection.appShopId) || (grant && !/^\d{1,64}$/.test(selection.shopId))) {
+        const message = 'La tienda no tiene un Shop ID o App Shop ID válido.';
+        if (!partial) throw new Error(message);
+        errors.set(stores[index].id, message);
+        continue;
+      }
+      byKey.set(keyOf(selection), selection);
     }
-    if (selections.some(selection => !/^[A-Za-z0-9]{1,64}$/.test(selection.appShopId))) {
-      throw new Error('Una tienda destino no tiene un App Shop ID válido.');
-    }
-    const hasAccountScope = selections.every(selection => selection.accountId);
-    if (selections.some(selection => Boolean(selection.accountId) !== hasAccountScope)) {
-      throw new Error('La selección mezcla tiendas con y sin una cuenta SFTP asociada.');
-    }
+    if (!byKey.size) return { tokens, errors };
+    const pending = [...byKey.values()];
     const response = hasAccountScope
-      ? await runRemote('auth-tokens-accounts', JSON.stringify(selections))
-      : await runRemote('auth-tokens', JSON.stringify([...new Set(selections.map(selection => selection.appShopId))]));
-    const tokens = new Map();
-    const scopedTokens = new Map();
-    for (const item of Array.isArray(response.tokens) ? response.tokens : []) {
-      const key = tokenKey(item);
-      if (scopedTokens.has(key)) throw new Error('Se recibió una autenticación ambigua para la misma tienda.');
-      scopedTokens.set(key, item.token);
+      ? await runRemote('auth-tokens-accounts', JSON.stringify(partial ? { partial, selections: pending } : pending))
+      : await runRemote('auth-tokens', JSON.stringify([...byKey.keys()]));
+    const results = new Map();
+    const successes = hasAccountScope
+      ? response.tokens
+      : Object.entries(response.tokens ?? {}).map(([appShopId, token]) => ({ appShopId, token }));
+    for (const item of [...(successes ?? []), ...(response.errors ?? [])]) {
+      const key = keyOf(item);
+      results.set(key, results.has(key) ? { error: 'ambiguous' } : item);
     }
     for (const [index, store] of stores.entries()) {
-      const token = hasAccountScope
-        ? scopedTokens.get(tokenKey(selections[index]))
-        : response.tokens?.[store.appShopId];
-      if (typeof token !== 'string' || !token.trim()) throw new Error(`No se obtuvo autenticación para ${store.name}.`);
-      tokens.set(store.id, token.trim());
+      if (errors.has(store.id)) continue;
+      const result = results.get(keyOf(selections[index]));
+      if (result?.error || typeof result?.token !== 'string' || !result.token.trim()) {
+        errors.set(store.id, authenticationMessage(result));
+      } else {
+        tokens.set(store.id, result.token.trim());
+      }
     }
+    return { tokens, errors };
+  }
+
+  async function getAuthTokens(stores) {
+    const { tokens, errors } = await requestTokens(stores, false);
+    if (errors.size) throw new Error(errors.values().next().value);
     return tokens;
   }
 
@@ -453,6 +489,7 @@ export function createSorianaSftp(options = {}) {
     downloadMany,
     replacePromotionFile,
     getAuthTokens,
+    getAuthTokenResults: stores => requestTokens(stores, true),
     getStoreDirectory,
     listPromotionAccounts,
     fetchPromotionAccountStores,

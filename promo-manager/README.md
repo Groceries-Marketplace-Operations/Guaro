@@ -11,6 +11,14 @@ Esta carpeta conserva la lógica de la herramienta local de promociones: lectura
 - Los archivos de auditoría nuevos se guardan en el volumen Docker `promo_manager_output` (`/app/promo-manager/output`). Los ~624 MB de auditorías históricas de la herramienta local permanecen en la computadora original; no se incluyen en la imagen ni se eliminan.
 - La imagen incluye `/usr/bin/openssl` 3 desde la etapa de compilación. Prisma lo necesita para seleccionar el motor compatible con `linux-musl-openssl-3.0.x` al consultar PostgreSQL.
 
+## Resultados por tienda
+
+En «Un solo archivo» y «Un archivo por tienda», Tequila solicita a DiDi la autorización de cada destino. Si falta una autorización (por ejemplo, el código 10101), el resultado identifica la tienda omitida y conserva los envíos de las demás. Un problema de validación de un destino omite todos sus lotes antes de enviar. Dos tiendas con la misma autorización quedan excluidas para evitar cruces.
+
+Las solicitudes rechazadas y las de resultado desconocido quedan separadas de las omitidas. Ningún envío se reintenta automáticamente. Revisa los Task ID recibidos en Seguimiento antes de preparar otra operación. Para recuperar una tienda omitida, corrige el motivo y genera una vista previa solo para esa tienda.
+
+Si cambian las marcas de la cuenta después de preparar la vista previa, se bloquea la operación completa. También se detiene si no es posible registrar los intentos en la auditoría.
+
 ## Dependencia XLSX
 
 La herramienta usa SheetJS `xlsx` 0.20.3, cuya versión original se distribuye fuera de npm. Para hacer reproducible el build sin depender de `cdn.sheetjs.com`, `vendor/xlsx-0.20.3.tgz` se generó con `npm pack` a partir de la instalación local existente de esa misma versión. SHA-256: `A2DAB7F6BC139351376492C6238E5CA0F68B5859CD630CFC66C4B3BB7D46D738`. El lockfile usa `file:vendor/xlsx-0.20.3.tgz`.

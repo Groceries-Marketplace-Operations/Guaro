@@ -6,7 +6,7 @@
   <title>DiDi Promo Manager</title>
   <meta name="description" content="Consola de Tequila para preparar, enviar y consultar promociones de DiDi Food.">
   <link rel="stylesheet" href="./styles.css?v=accounts-1">
-  <link rel="stylesheet" href="./extra.css?v=accounts-1">
+  <link rel="stylesheet" href="./extra.css?v=store-results-1">
 </head>
 <body>
   <a class="skip-link" href="#mainContent">Saltar al contenido</a>
@@ -289,7 +289,7 @@
           <label><input id="automationConfirm" type="checkbox"> Confirmo la cuenta, las marcas, los archivos, las fechas, los tipos, el Activity ID y las tiendas mostradas.</label>
           <button id="automationExecuteButton" class="button danger" type="button" disabled>Ejecutar operación</button>
         </div>
-        <div id="automationResult" class="result hidden"></div>
+        <div id="automationResult" class="result hidden" role="status"></div>
       </div>
       </div>
     </section>
@@ -323,7 +323,7 @@
         <label><input id="confirmSend" type="checkbox"> <span id="confirmSendText">Confirmo tienda, promociones, vigencia e identificadores.</span></label>
         <button id="sendButton" class="button danger" disabled>Enviar a producción</button>
       </div>
-      <div id="sendResult" class="result hidden"></div>
+      <div id="sendResult" class="result hidden" role="status"></div>
     </section>
 
     <section id="tracking" class="panel query-panel" data-view-panel="tracking">
@@ -536,9 +536,9 @@
               <li>El <code>auth_token</code> determina la tienda que recibe la promoción.</li>
               <li><code>app_item_id_type=0</code> interpreta el producto como <code>app_item_id</code>; <code>1</code> lo interpreta como UPC.</li>
               <li>Los perfiles de marca aplican valores iniciales. Soriana usa UPC de manera predeterminada y los ajustes se conservan en este navegador.</li>
-              <li>Cada tienda usa su propio token; un mismo token no puede reutilizarse entre destinos.</li>
-              <li>Para varias tiendas, Tequila genera los tokens sin mostrarlos en la interfaz.</li>
-              <li>“Todas las tiendas” prepara una solicitud por tienda dentro de las marcas seleccionadas. Un archivo del SFTP siempre se limita a su marca de origen.</li>
+              <li>Tequila verifica la autorización de cada tienda por separado y mantiene su token en privado.</li>
+              <li>«Todas las tiendas» prepara uno o más lotes por tienda de las marcas seleccionadas. Un archivo del SFTP siempre se limita a su marca de origen.</li>
+              <li>Si DiDi devuelve el código <strong>10101</strong>, revisa que el Shop ID y el App Shop ID de la sucursal estén vinculados a la aplicación correcta.</li>
             </ul>
           </div>
           <div>
@@ -546,8 +546,9 @@
             <ul class="rule-list">
               <li>Cada solicitud admite hasta <strong><span id="docBatchSize">499</span> Activity IDs</strong> y <strong><span id="docMaxItems">5,999</span> productos en total</strong>.</li>
               <li>El límite de productos se aplica a toda la solicitud, no a cada promoción. Si una promoción no cabe completa, continúa con el mismo Activity ID en el siguiente lote.</li>
-              <li>Un rechazo de una tienda no detiene las tiendas restantes.</li>
-              <li>Los resultados se clasifican como aceptados, rechazados o desconocidos.</li>
+              <li>Si falla la validación o la autenticación de una tienda, Tequila omite sus lotes y continúa con las demás. El resultado identifica las tiendas omitidas y el motivo. Si fallan todas, no se envían promociones.</li>
+              <li>Las solicitudes enviadas aparecen como aceptadas, rechazadas o sin respuesta verificable. Seguimiento solo incluye las que recibieron un Task ID.</li>
+              <li>Para reintentar, corrige el problema y genera una nueva vista previa solo con las tiendas omitidas. Antes de repetir una solicitud sin respuesta verificable, comprueba su estado para evitar duplicados.</li>
               <li>Al generar el JSON se guarda una auditoría en el servidor con el archivo y su hash, la selección, las tiendas, los cuerpos JSON exactos y un inventario de Activity IDs para revisar o detener. Después del envío se agregan las respuestas y los Task IDs, sin guardar tokens.</li>
             </ul>
           </div>
@@ -590,6 +591,6 @@
       </article>
     </section>
   </main>
-  <script src="./app.js?v=accounts-1" defer></script>
+  <script src="./app.js?v=store-results-1" defer></script>
 </body>
 </html>

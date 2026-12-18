@@ -396,6 +396,53 @@ function operationSummary(preview){
   return [filesToEdit&&('Actualizar '+filesToEdit+' archivo'+(filesToEdit===1?'':'s')+' en SFTP'),
     storesToSend&&('Enviar a '+storesToSend+' tienda'+(storesToSend===1?'':'s')+' en DiDi')].filter(Boolean).join(' · ')||'Sin cambios para aplicar';
 }
+
+function failureReason(failure){
+  const message=String(failure.message||failure.error||'').trim();
+  const code=String(failure.errno??message.match(/errno\s*[=:]\s*(\d+)/i)?.[1]??'');
+  if(code==='10101')return 'DiDi no encontró la autorización de esta tienda. Revisa su vínculo con la aplicación (10101).';
+  const fallback=failure.phase==='validation'?'Revisa los datos de la tienda y las promociones.':'No se pudo verificar el acceso a esta tienda.';
+  const detail=!message||/token|authorization|bearer|secre[t]|password|passphrase|api[_-]?key|https?:\/\//i.test(message)
+    ?fallback:message.slice(0,240);
+  return /^\d+$/.test(code)&&!detail.includes(code)?detail+' (DiDi '+code+')':detail;
+}
+function deliverySummary(result){
+  const failures=result.storeFailures??result.authenticationFailures??[];
+  const omitted=Number(result.skippedStores??result.skippedAuthentication??failures.length);
+  const skippedBatches=Number(result.skippedBatches||0);
+  const accepted=Number(result.acceptedBatches||0);
+  const rejected=Number(result.rejectedBatches||0);
+  const unknown=Number(result.unknownBatches||0);
+  const sent=accepted+rejected+unknown;
+  const incidents=Boolean(!sent||omitted||skippedBatches||rejected||unknown||result.skippedAfterWriteFailure||result.stopped);
+  const title=!sent?'No se envió ninguna solicitud a DiDi':incidents?'Envío con incidencias':'Solicitudes aceptadas por DiDi';
+  const counts=`<div>Solicitudes enviadas · <strong>${sent.toLocaleString()}</strong> · ${accepted.toLocaleString()} aceptadas · ${rejected.toLocaleString()} rechazadas · ${unknown.toLocaleString()} sin respuesta verificable</div>`;
+  const skipped=skippedBatches?`<div>Solicitudes omitidas antes del envío · <strong>${skippedBatches.toLocaleString()}</strong></div>`:'';
+  const stores=omitted?`<div class="omitted-stores"><strong>${omitted.toLocaleString()} ${omitted===1?'tienda omitida':'tiendas omitidas'}</strong>
+    ${failures.length?`<ul>${failures.map(failure=>{
+      const ids=[failure.brandName,failure.appShopId&&'App Shop ID '+failure.appShopId,failure.shopId&&'Shop ID '+failure.shopId].filter(Boolean);
+      const phase=failure.phase==='validation'?'Validación':'Autenticación';
+      return `<li><div><strong>${escapeHtml(failure.storeName||failure.storeId)}</strong><small>${escapeHtml(ids.join(' · '))}</small></div><div>${phase} · ${escapeHtml(failureReason(failure))}</div></li>`;
+    }).join('')}</ul>`:''}
+    <div>Corrige el motivo y prepara otra vista previa solo para las tiendas omitidas. Así evitas duplicar promociones ya enviadas.</div></div>`:'';
+  const firstTask=state.taskEntries[0];
+  const tasks=firstTask?`<div>Task IDs en <a href="#tracking">Seguimiento</a> · <strong>${state.taskEntries.length.toLocaleString()}</strong> · Primer Task ID <code>${escapeHtml(firstTask.taskId)}</code></div>`:'';
+  const issues=(result.results||[]).filter(item=>item.status==='rejected'||item.status==='unknown');
+  const detail=issues.length?`<details open class="omitted-stores"><summary>Solicitudes con incidencias (${issues.length})</summary>
+    <ul>${issues.map(item=>{
+      const label=item.status==='unknown'?'Resultado desconocido':'Rechazada';
+      const code=String(item.response?.errno??'');
+      const reason=/^-?\d{1,10}$/.test(code)?'DiDi '+code:item.httpStatus?'HTTP '+item.httpStatus:'';
+      const action=item.status==='unknown'?'Verifica el resultado antes de repetir el envío.':item.message;
+      return `<li><div><strong>${escapeHtml(item.storeName||item.storeId)}</strong><small>Lote ${escapeHtml(item.batchNumber)} · ${label} ${escapeHtml(reason)}</small></div><div>${escapeHtml(action||'')}</div></li>`;
+    }).join('')}</ul></details>`:'';
+  return {title,incidents,html:counts+skipped+detail+stores+tasks};
+}
+function showDeliveryResult(element,title,html,directory,incidents){
+  element.classList.remove('hidden');
+  element.classList.toggle('with-incidents',incidents);
+  element.innerHTML=`<strong>${escapeHtml(title)}</strong>${html}<small>${escapeHtml(directory||'')}</small>`;
+}
 async function executeAutomation(){
   if(simulating()||state.automationPreview?.simulationOnly||!state.automationPreview?.executable||!$('automationConfirm').checked||$('automationExecuteButton').disabled)return;
   const preview=state.automationPreview;
@@ -403,11 +450,18 @@ async function executeAutomation(){
   clearNotice();$('automationExecuteButton').disabled=true;$('automationExecuteButton').textContent='Ejecutando…';$('automationStatus').textContent='Operación en curso. No cierres esta página…';
   try{
     const result=await api('/api/sftp-automation/execute',{method:'POST',body:JSON.stringify({previewId:state.automationPreview.previewId,confirmed:true})});
-    if(result.api?.results)captureTaskEntries(result.api);
-    const incidents=Number(result.sftp?.failedFiles||0)+Number(result.api?.rejectedBatches||0)+Number(result.api?.unknownBatches||0)+Number(result.api?.skippedAuthentication||0)+Number(result.api?.skippedAfterWriteFailure||0);
-    $('automationResult').classList.remove('hidden');$('automationResult').innerHTML=`<strong>${incidents?'Operación terminada con incidencias':'Operación completada'}</strong><br>SFTP: ${Number(result.sftp?.updatedFiles||0).toLocaleString()} actualizados · ${Number(result.sftp?.failedFiles||0).toLocaleString()} fallidos<br>API: ${Number(result.api?.acceptedBatches||0).toLocaleString()} aceptados · ${Number(result.api?.rejectedBatches||0).toLocaleString()} rechazados · ${Number(result.api?.unknownBatches||0).toLocaleString()} desconocidos · ${Number(result.api?.skippedAuthentication||0).toLocaleString()} sin autenticación<br><small>${escapeHtml(result.outputDirectory||'')}</small>`;
-    $('automationStatus').textContent=incidents?'Finalizó con incidencias; revisa el resultado y la auditoría.':'Finalizó correctamente.';notice(incidents?'La operación continuó después de errores aislados. Revisa el detalle.':'La operación terminó correctamente.',incidents?'error':'success');
-  }catch(error){$('automationResult').classList.remove('hidden');$('automationResult').textContent=error.outputDirectory?`${error.message} · Auditoría: ${error.outputDirectory}`:error.message;$('automationStatus').textContent='La operación falló';notice(error.message,'error');}
+    if(result.api?.requested)captureTaskEntries(result.api);
+    const delivery=result.api?.requested?deliverySummary(result.api):null;
+    const incidents=Boolean(result.sftp?.failedFiles||delivery?.incidents);
+    const title=result.sftp?.failedFiles?'Operación con incidencias':delivery?.title||'Operación completada';
+    const files=result.sftp?.requested?`<div>Archivos SFTP · ${Number(result.sftp.updatedFiles||0).toLocaleString()} actualizados · ${Number(result.sftp.failedFiles||0).toLocaleString()} fallidos</div>`:'';
+    const failedFiles=(result.sftp?.results||[]).filter(file=>file.status==='failed');
+    const fileDetail=failedFiles.length?`<details class="omitted-stores"><summary>Archivos sin actualizar (${failedFiles.length})</summary>
+      <ul>${failedFiles.map(file=>`<li>${escapeHtml(file.fileName)}</li>`).join('')}</ul></details>`:'';
+    showDeliveryResult($('automationResult'),title,files+fileDetail+(delivery?.html||''),result.outputDirectory,incidents);
+    $('automationStatus').textContent=title;
+    notice(incidents?title+'. Revisa el detalle por tienda.':title+'.',incidents?'error':'success');
+  }catch(error){showDeliveryResult($('automationResult'),error.message,'',error.outputDirectory,true);$('automationStatus').textContent='La operación falló';notice(error.message,'error');}
   finally{$('automationExecuteButton').textContent='Ejecutar operación';}
 }
 
@@ -513,6 +567,10 @@ function taskDetailSummary(result){
 }
 function taskDisplayStatus(result){
   if(!result)return {key:'pending',label:'Sin consultar'};
+  if(result.queryStatus==='authentication_error'||result.queryStatus==='validation_error'){
+    const validation=result.queryStatus==='validation_error';
+    return {key:'error',label:validation?'Error de validación':'Error de autenticación',detail:failureReason({phase:validation?'validation':'authentication',error:result.error,errno:result.errno})};
+  }
   if(result.queryStatus!=='queried')return {key:'error',label:result.queryStatus==='api_error'?'Error API':result.queryStatus==='http_error'?`HTTP ${result.httpStatus}`:'Error de red'};
   const summary=taskDetailSummary(result);
   if(summary.incidents>0)return {key:'incident',label:`${Number(summary.code200).toLocaleString()} código 200 · ${Number(summary.incidents).toLocaleString()} incidencias`};
@@ -542,7 +600,7 @@ function updateBulkTaskProgress(job){
   }else if(job.phase==='querying'){
     percent=Math.round(15+(total?Math.min(1,completed/total)*85:85));stage='Consultando Task IDs';detail=`${completed.toLocaleString()} de ${total.toLocaleString()} · ${Number(job.concurrency||0).toLocaleString()} en paralelo`;
   }else if(job.phase==='complete'){
-    percent=100;stage='Consulta completada';detail=`${completed.toLocaleString()} de ${total.toLocaleString()}`;panel.classList.add('complete');
+    percent=100;stage=job.errors?'Consulta terminada con errores':'Consulta completada';detail=`${completed.toLocaleString()} de ${total.toLocaleString()}`;panel.classList.add(job.errors?'failed':'complete');
   }else if(job.phase==='failed'){
     stage='La consulta no pudo continuar';detail=job.error||`${completed.toLocaleString()} de ${total.toLocaleString()}`;panel.classList.add('failed');
     percent=total?Math.round(Math.min(1,completed/total)*100):0;
@@ -590,7 +648,8 @@ function renderBulkTasks(){
   $('bulkTaskSummary').textContent=`${queried.toLocaleString()} consultados · ${incidents.toLocaleString()} con incidencias · ${errors.toLocaleString()} errores de consulta · ${pending.toLocaleString()} pendientes · ${rows.length.toLocaleString()} coinciden con los filtros`;
   $('bulkTaskTable').innerHTML=pageRows.length?pageRows.map(({entry,result})=>{
     const status=taskDisplayStatus(result);const key=taskKey(entry);
-    return `<tr><td><strong>${escapeHtml(entry.storeName||entry.storeId)}</strong><br><small>${escapeHtml(entry.storeId)}</small></td><td>${escapeHtml(entry.batchNumber??'—')}</td><td><code>${escapeHtml(entry.taskId)}</code></td><td><span class="task-query-status ${status.key}">${escapeHtml(status.label)}</span></td><td><details data-task-key="${escapeHtml(key)}"><summary>Ver JSON</summary><pre>Carga bajo demanda para mantener la pantalla ligera.</pre></details></td></tr>`;
+    const detail=status.detail?escapeHtml(status.detail):`<details data-task-key="${escapeHtml(key)}"><summary>Ver JSON</summary><pre>Carga bajo demanda para mantener la pantalla ligera.</pre></details>`;
+    return `<tr><td><strong>${escapeHtml(entry.storeName||entry.storeId)}</strong><br><small>${escapeHtml(entry.storeId)}</small></td><td>${escapeHtml(entry.batchNumber??'—')}</td><td><code>${escapeHtml(entry.taskId)}</code></td><td><span class="task-query-status ${status.key}">${escapeHtml(status.label)}</span></td><td>${detail}</td></tr>`;
   }).join(''):'<tr><td colspan="5" class="empty">No hay consultas con estos filtros.</td></tr>';
   $('bulkTaskTable').querySelectorAll('details[data-task-key]').forEach(details=>details.addEventListener('toggle',()=>loadBulkTaskRaw(details)));
   const pagination=$('bulkTaskPagination');pagination.classList.toggle('hidden',rows.length<=pageSize);
@@ -599,6 +658,8 @@ function renderBulkTasks(){
 }
 function captureTaskEntries(sendResult){
   const seen=new Set();state.taskEntries=[];state.taskResults=[];state.taskRawResults.clear();state.taskQueryJobId='';state.taskPage=1;
+  $('bulkTaskProgress').classList.add('hidden');
+  $('queryResult').classList.add('hidden');
   for(const result of sendResult.results||[]){
     const taskId=exactTaskId(result);const storeId=String(result.storeId||'');const key=`${storeId}:${taskId}`;
     if(!taskId||!storeId||seen.has(key))continue;
@@ -611,8 +672,11 @@ function captureTaskEntries(sendResult){
     state.taskStoreId=first.storeId;$('taskIdInput').value=first.taskId;
     const store=state.config.stores.find(candidate=>candidate.id===first.storeId);
     $('taskStoreSelected').textContent=store?`Seleccionada: ${storeLabel(store)}`:`Seleccionada: ${first.storeName}`;
-    renderTaskStores();updateTaskQueryState();
+  }else{
+    state.taskStoreId='';$('taskIdInput').value='';
+    $('taskStoreSelected').textContent='Selecciona una tienda.';
   }
+  renderTaskStores();updateTaskQueryState();
 }
 function clearTaskQueue(){
   state.taskEntries=[];state.taskResults=[];state.taskRawResults.clear();state.taskQueryJobId='';state.taskPage=1;saveTaskEntries();renderBulkTasks();
@@ -1005,14 +1069,11 @@ async function sendPreview(){
   $('sendButton').disabled=true;$('sendButton').textContent='Enviando…';
   try{
     const result=await api('/api/send',{method:'POST',body:JSON.stringify({previewId:state.preview.previewId,...manualTokenFor([...state.selectedStores][0])})});
-    captureTaskEntries(result);const first=result.results?.[0]||{};const task=exactTaskId(first);
-    const problems=(result.rejectedBatches||0)+(result.unknownBatches||0);const title=problems?'Envío completado con incidencias':'Solicitudes aceptadas por DiDi';
-    const summary=`${result.acceptedBatches||0} aceptadas · ${result.rejectedBatches||0} rechazadas · ${result.unknownBatches||0} desconocidas`;
-    const taskSummary=state.taskEntries.length?`<br>${state.taskEntries.length.toLocaleString()} Task IDs listos para consulta masiva.`:'';
-    $('sendResult').classList.remove('hidden');$('sendResult').innerHTML=`<strong>${title}</strong><br>${summary}<br>${escapeHtml(first.message||'Sin detalle')}${task?`<br>Primer Task ID exacto: <code>${escapeHtml(task)}</code>`:''}${taskSummary}<br><small>${escapeHtml(result.outputDirectory||'')}</small>`;
-    if(task)$('taskIdInput').value=String(task);
-    notice(problems?'El proceso terminó y continuó después de los errores aislados. Revisa el resumen.':'DiDi aceptó todos los lotes. Consulta los Task IDs para confirmar el procesamiento.',problems?'error':'success');
-  }catch(error){notice(error.message,'error');$('sendResult').classList.remove('hidden');$('sendResult').textContent=error.outputDirectory?`${error.message} · Auditoría: ${error.outputDirectory}`:error.message;}
+    captureTaskEntries(result);
+    const {title,incidents,html}=deliverySummary(result);
+    showDeliveryResult($('sendResult'),title,html,result.outputDirectory,incidents);
+    notice(incidents?title+'. Revisa el detalle por tienda.':'DiDi aceptó las solicitudes. Revisa el procesamiento en Seguimiento.',incidents?'error':'success');
+  }catch(error){notice(error.message,'error');showDeliveryResult($('sendResult'),error.message,'',error.outputDirectory,true);}
   finally{$('sendButton').textContent='Enviar a producción';}
 }
 
@@ -1054,7 +1115,7 @@ async function queryAllTasks(){
     const result=await pollTaskQueryJob(job);
     const incidents=state.taskResults.filter(item=>taskDisplayStatus(item).key==='incident').length;
     notice(result.errors
-      ?`Se terminaron ${result.completed} consultas; ${result.errors} tuvieron error de consulta y las demás continúan visibles.`
+      ?`Consultas terminadas · ${result.completed} en total · ${result.errors} con error. Revisa el detalle por tienda.`
       :`Se consultaron ${result.queried} Task IDs. ${incidents?`${incidents} tiendas reportaron incidencias de producto.`:'No se reportaron incidencias de producto.'}`,result.errors?'error':'success');
   }catch(error){notice(error.message,'error');}
   finally{state.taskQueryRunning=false;$('queryAllTasks').textContent='Volver a consultar';renderBulkTasks();}

@@ -78,42 +78,17 @@ function summary(results, stopped = false) {
   };
 }
 
-/**
- * Envia lotes en serie. "accepted" confirma únicamente el código de aceptación
- * configurado de la respuesta, no la activación final ni la aplicación por SKU.
- * Nunca reintenta un POST ni sigue una redirección. Los tokens solo se añaden
- * al cuerpo en memoria y nunca se incluyen en resultados, callbacks o mensajes.
- * continueOnFailure permite que un error aislado no detenga otros destinos.
- */
-export async function uploadJobs(jobs, options = {}) {
-  if (!Array.isArray(jobs)) throw new Error('jobs debe ser una lista de lotes.');
-  if (jobs.length === 0) return summary([]);
+export function validStoreToken(token) {
+  return typeof token === 'string' && !!token && !PLACEHOLDER.test(token) && !/\s/.test(token);
+}
 
-  const apiUrl = endpoint(options.apiUrl);
-  const timeoutMs = integerOption(options.timeoutMs ?? 30_000, 'timeoutMs', 1);
-  const delayMs = integerOption(options.delayMs ?? 500, 'delayMs', 0);
-  const responseSuccessPath = options.responseSuccessPath ?? 'errno';
-  const responseSuccessValue = options.responseSuccessValue ?? 0;
-  const continueOnFailure = options.continueOnFailure === true;
-  const env = options.env ?? process.env;
-  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
-  const onResult = options.onResult ?? (async () => {});
-  const log = options.log ?? console.log;
-  if (typeof fetchImpl !== 'function' || typeof onResult !== 'function' || typeof log !== 'function') {
-    throw new Error('fetchImpl, onResult y log deben ser funciones.');
-  }
-  if (typeof responseSuccessPath !== 'string' || !/^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$/.test(responseSuccessPath)) {
-    throw new Error('responseSuccessPath debe ser una ruta como errno o data.errno.');
-  }
-  const successPathParts = responseSuccessPath.split('.');
-  if (successPathParts.some(part => BAD_PATH_PARTS.has(part))) {
-    throw new Error('responseSuccessPath contiene una propiedad no admitida.');
-  }
-  if (!['string', 'number', 'boolean'].includes(typeof responseSuccessValue)
-    || (typeof responseSuccessValue === 'number' && !Number.isFinite(responseSuccessValue))) {
-    throw new Error('responseSuccessValue debe ser un número, texto o booleano concreto.');
-  }
+// Promo Manager checks each destination before writing SFTP files or sending
+// the first POST. The CLI and the final upload retain the strict full check.
+export function validateStoreJobs(jobs, env) {
+  prepareRequests(jobs, env, true);
+}
 
+function prepareRequests(jobs, env, validateOnly = false) {
   // Toda la validación se completa antes de registrar o enviar el primer lote.
   const stores = new Map();
   const tokenOwners = new Map();
@@ -169,7 +144,7 @@ export async function uploadJobs(jobs, options = {}) {
     }
     const rawToken = env?.[store.authTokenEnv];
     const token = typeof rawToken === 'string' ? rawToken.trim() : '';
-    if (!token || PLACEHOLDER.test(token) || /\s/.test(token)) {
+    if (!validStoreToken(token)) {
       throw new Error(`Falta un token válido en ${store.authTokenEnv} para la tienda ${store.id}. No se envió ningún lote.`);
     }
     const previous = stores.get(store.id);
@@ -186,6 +161,7 @@ export async function uploadJobs(jobs, options = {}) {
     const jobKey = JSON.stringify([store.id, job.batchNumber]);
     if (seenJobs.has(jobKey)) throw new Error(`Lote repetido para la tienda ${store.id}: ${job.batchNumber}.`);
     seenJobs.add(jobKey);
+    if (validateOnly) return;
     let requestBody;
     try { requestBody = JSON.stringify({ ...payload, auth_token: token }); }
     catch { throw new Error(`Tienda ${store.id}, lote ${job.batchNumber}: el cuerpo no es serializable a JSON.`); }
@@ -201,6 +177,46 @@ export async function uploadJobs(jobs, options = {}) {
       },
     };
   });
+  return { prepared, tokenOwners };
+}
+
+/**
+ * Envia lotes en serie. "accepted" confirma únicamente el código de aceptación
+ * configurado de la respuesta, no la activación final ni la aplicación por SKU.
+ * Nunca reintenta un POST ni sigue una redirección. Los tokens solo se añaden
+ * al cuerpo en memoria y nunca se incluyen en resultados, callbacks o mensajes.
+ * continueOnFailure permite que un error aislado no detenga otros destinos.
+ */
+export async function uploadJobs(jobs, options = {}) {
+  if (!Array.isArray(jobs)) throw new Error('jobs debe ser una lista de lotes.');
+  if (jobs.length === 0) return summary([]);
+
+  const apiUrl = endpoint(options.apiUrl);
+  const timeoutMs = integerOption(options.timeoutMs ?? 30_000, 'timeoutMs', 1);
+  const delayMs = integerOption(options.delayMs ?? 500, 'delayMs', 0);
+  const responseSuccessPath = options.responseSuccessPath ?? 'errno';
+  const responseSuccessValue = options.responseSuccessValue ?? 0;
+  const continueOnFailure = options.continueOnFailure === true;
+  const env = options.env ?? process.env;
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const onResult = options.onResult ?? (async () => {});
+  const log = options.log ?? console.log;
+  if (typeof fetchImpl !== 'function' || typeof onResult !== 'function' || typeof log !== 'function') {
+    throw new Error('fetchImpl, onResult y log deben ser funciones.');
+  }
+  if (typeof responseSuccessPath !== 'string' || !/^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$/.test(responseSuccessPath)) {
+    throw new Error('responseSuccessPath debe ser una ruta como errno o data.errno.');
+  }
+  const successPathParts = responseSuccessPath.split('.');
+  if (successPathParts.some(part => BAD_PATH_PARTS.has(part))) {
+    throw new Error('responseSuccessPath contiene una propiedad no admitida.');
+  }
+  if (!['string', 'number', 'boolean'].includes(typeof responseSuccessValue)
+    || (typeof responseSuccessValue === 'number' && !Number.isFinite(responseSuccessValue))) {
+    throw new Error('responseSuccessValue debe ser un número, texto o booleano concreto.');
+  }
+
+  const { prepared, tokenOwners } = prepareRequests(jobs, env);
   const { text: redactText, redact } = makeRedactor([...tokenOwners.keys()]);
   for (const token of tokenOwners.keys()) {
     if (apiUrl.includes(token) || apiUrl.includes(encodeURIComponent(token))) {
